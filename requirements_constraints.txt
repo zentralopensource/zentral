@@ -32,7 +32,7 @@ click-plugins==1.1.1
 click-repl==0.3.0
 clickhouse-connect==1.0.0
 coverage==7.14.0
-cryptography==50.0.0
+cryptography==50.0.2
 decorator==5.1.1
 defusedxml==0.7.1
 Django==5.2.18
@@ -44,7 +44,7 @@ djangorestframework==3.18.2
 djangorestframework-yaml==2.0.0
 elastic-transport==8.15.1
 elasticsearch==8.15.1
-elementpath==4.6.0
+elementpath==4.8.0
 Events==0.5
 executing==2.1.0
 filelock==4.2.4
@@ -133,7 +133,7 @@ PyJWT==2.15.1
 pyOpenSSL==26.4.0
 pyotp==2.9.0
 pyparsing==3.2.5
-pysaml2==7.5.0
+pysaml2==7.5.5
 python-dateutil==2.9.0.post0
 python-ldap==3.4.5
 pytz==2025.2

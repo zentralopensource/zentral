@@ -1,5 +1,10 @@
+import base64
 import logging
+import zlib
 
+import defusedxml
+import defusedxml.ElementTree
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
@@ -33,11 +38,55 @@ class BaseSPView(View):
         return super().dispatch(request, *args, **kwargs)
 
 
+class SAMLResponseTooLarge(Exception):
+    pass
+
+
 class AssertionConsumerServiceView(BaseSPView):
+    @staticmethod
+    def inflate(data):
+        # decode_base64_and_inflate has no size limit, and a small deflated value can expand to many times its size.
+        # As zlib.decompress in pysaml2: a truncated stream is a zlib.error, data after the stream is ignored.
+        max_size = settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+        decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+        xml = decompressor.decompress(data, 0 if max_size is None else max_size + 1)
+        if max_size is not None and len(xml) > max_size:
+            raise SAMLResponseTooLarge
+        if not decompressor.eof:
+            raise zlib.error("Incomplete or truncated stream")
+        return xml
+
+    def check_saml_response(self, saml_response):
+        # xmlsec1 verifies the signature with libxml2, which applies the DTD, for example an ATTLIST that
+        # declares an ID attribute. pysaml2 reads the assertion with a parser that allows a DTD and ignores it.
+        # The two parsers could then disagree on the signed element. An IdP never sends a DTD.
+        # The bytes are decoded as pysaml2 decodes them for the HTTP-POST binding, to check the same document.
+        if not saml_response:
+            logger.warning("Missing SAML response")
+            raise PermissionDenied("Missing SAML response")
+        try:
+            data = base64.b64decode(saml_response)
+            try:
+                xml = self.inflate(data)
+            except zlib.error:
+                xml = data
+            defusedxml.ElementTree.fromstring(xml, forbid_dtd=True)
+        except SAMLResponseTooLarge:
+            logger.warning("SAML response too large")
+            raise PermissionDenied("SAML response too large")
+        except defusedxml.DTDForbidden:
+            logger.warning("SAML response with a DOCTYPE")
+            raise PermissionDenied("DOCTYPE not allowed in SAML response")
+        except Exception:
+            logger.warning("Malformed SAML response", exc_info=True)
+            raise PermissionDenied("Malformed SAML response")
+
     def post(self, request, *args, **kwargs):
+        saml_response = request.POST.get("SAMLResponse")
+        self.check_saml_response(saml_response)
         saml2_client = self.backend_instance.get_saml2_client()
         try:
-            authn_response = saml2_client.parse_authn_request_response(request.POST['SAMLResponse'], BINDING_HTTP_POST)
+            authn_response = saml2_client.parse_authn_request_response(saml_response, BINDING_HTTP_POST)
         except ResponseLifetimeExceed:
             raise PermissionDenied("Response lifetime exceed")
         except SignatureError:
