@@ -15,7 +15,7 @@ from django.views.generic import View
 from realms.backends.views import finalize_session, ras_finalization_error
 from realms.exceptions import RealmUserError
 from realms.models import Realm, RealmAuthenticationSession
-from saml2 import BINDING_HTTP_POST
+from saml2 import BINDING_HTTP_POST, saml, samlp
 from saml2.metadata import entity_descriptor
 from saml2.response import AuthnResponse, VerificationError
 from saml2.sigver import SignatureError
@@ -27,6 +27,12 @@ from zentral.utils.time import naive_utcfromtimestamp, parse_naive_datetime
 
 
 logger = logging.getLogger("zentral.realms.backends.saml.views")
+
+
+SAMLP_RESPONSE_TAG = f"{{{samlp.NAMESPACE}}}Response"
+SAML_ASSERTION_TAG = f"{{{saml.NAMESPACE}}}Assertion"
+SAML_ENCRYPTED_ASSERTION_TAG = f"{{{saml.NAMESPACE}}}EncryptedAssertion"
+XML_ID_ATTRIBUTES = ("ID", "{http://www.w3.org/XML/1998/namespace}id")
 
 
 class BaseSPView(View):
@@ -70,7 +76,7 @@ class AssertionConsumerServiceView(BaseSPView):
                 xml = self.inflate(data)
             except zlib.error:
                 xml = data
-            defusedxml.ElementTree.fromstring(xml, forbid_dtd=True)
+            root = defusedxml.ElementTree.fromstring(xml, forbid_dtd=True)
         except SAMLResponseTooLarge:
             logger.warning("SAML response too large")
             raise PermissionDenied("SAML response too large")
@@ -80,10 +86,37 @@ class AssertionConsumerServiceView(BaseSPView):
         except Exception:
             logger.warning("Malformed SAML response", exc_info=True)
             raise PermissionDenied("Malformed SAML response")
+        return root
+
+    @staticmethod
+    def get_signed_assertion_id(root):
+        # pysaml2 verifies the signature of the element that has the ID of the assertion it parsed,
+        # anywhere in the document. With a second assertion, or a second element with the same ID,
+        # the verified element and the parsed assertion could be two different elements.
+        # Zentral has no key to decrypt an assertion.
+        if root.tag != SAMLP_RESPONSE_TAG:
+            message = "SAML response root element is not a Response"
+        elif next(root.iter(SAML_ENCRYPTED_ASSERTION_TAG), None) is not None:
+            message = "Encrypted assertion in SAML response"
+        else:
+            assertions = list(root.iter(SAML_ASSERTION_TAG))
+            if len(assertions) != 1 or root.find(SAML_ASSERTION_TAG) is not assertions[0]:
+                message = "SAML response without a single assertion child"
+            else:
+                assertion_id = assertions[0].get("ID")
+                if assertion_id and sum(
+                    element.get(attribute) == assertion_id
+                    for element in root.iter()
+                    for attribute in XML_ID_ATTRIBUTES
+                ) == 1:
+                    return assertion_id
+                message = "SAML assertion without a unique ID"
+        logger.warning(message)
+        raise PermissionDenied(message)
 
     def post(self, request, *args, **kwargs):
         saml_response = request.POST.get("SAMLResponse")
-        self.check_saml_response(saml_response)
+        assertion_id = self.get_signed_assertion_id(self.check_saml_response(saml_response))
         saml2_client = self.backend_instance.get_saml2_client()
         try:
             authn_response = saml2_client.parse_authn_request_response(saml_response, BINDING_HTTP_POST)
@@ -105,13 +138,27 @@ class AssertionConsumerServiceView(BaseSPView):
         except AttributeError:
             logger.error("Excepted Assertion, got %s", type(authn_response.assertion).__name__)
             raise PermissionDenied("Invalid SAML response - 2/2")
+        assertion = authn_response.assertion
+        if (
+            len(authn_response.assertions) != 1
+            or authn_response.assertions[0] is not assertion
+            or assertion.id != assertion_id
+            or not assertion.signature
+        ):
+            logger.error("The parsed SAML assertion is not the signed assertion")
+            raise PermissionDenied("Invalid SAML assertion")
+        issuer = (getattr(assertion.issuer, "text", None) or "").strip()
+        if not issuer:
+            logger.error("SAML assertion without issuer")
+            raise PermissionDenied("Invalid SAML assertion")
+        # pysaml2 reads the issuer from the response, which is not signed
+        session_info["issuer"] = issuer
 
         # get the InResponseTo data
         in_response_to = None
-        for assertion in authn_response.assertions:
-            for subject_confirmation in assertion.subject.subject_confirmation:
-                in_response_to = subject_confirmation.subject_confirmation_data.in_response_to
-                break
+        for subject_confirmation in assertion.subject.subject_confirmation:
+            in_response_to = subject_confirmation.subject_confirmation_data.in_response_to
+            break
 
         # find realm auth session
         relay_state = request.POST.get("RelayState")
