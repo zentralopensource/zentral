@@ -22,20 +22,29 @@ class BaseViewsTestCase(TestCase, LoginCase):
         cls.group2 = Group.objects.create(name=get_random_string(12))
         # force the extra links we need for this test
         cls.extra_links = [
-            # external link for all users
+            # external link for the group members
             {"anchor_text": "_ELTEST1_",
-             "url": "https://eltest1.example.com"},
+             "url": "https://eltest1.example.com",
+             "authorized_groups": [cls.group.name]},
             # proxied resource for the group members
             {"anchor_text": "_ELTEST2_",
              "url": "/eltest2/un/",
              "authorized_groups": [cls.group.name]},
-            # proxied resource for all users
+            # proxied resource without authorized groups, for the superusers
             {"anchor_text": "_ELTEST3_",
              "url": "/eltest3/un/deux/"},
             # proxied resource for the group2 members
             {"anchor_text": "_ELTEST4_",
              "url": "/eltest4/un/deux/trois",
              "authorized_groups": [cls.group2.name]},
+            # proxied resource with empty authorized groups, for the superusers
+            {"anchor_text": "_ELTEST5_",
+             "url": "/eltest5/",
+             "authorized_groups": []},
+            # proxied resource for the group members, sharing its first path element with the group2 one
+            {"anchor_text": "_ELTEST6_",
+             "url": "/eltest4/six/",
+             "authorized_groups": [cls.group.name]},
         ]
         cls.enterClassContext(patch.dict(settings._collection, {"extra_links": cls.extra_links}))
 
@@ -146,19 +155,19 @@ class BaseViewsTestCase(TestCase, LoginCase):
     def test_index_users_extra_links(self):
         self.login()
         response = self.client.get(reverse("base:index"))
-        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST2_", "_ELTEST3_")
+        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST2_")
 
     def test_index_user_without_group_extra_links(self):
         self.user.groups.clear()
         self.login()
         response = self.client.get(reverse("base:index"))
-        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST3_")
+        self._assert_extra_links(response)
 
     def test_index_users_all_extra_links(self):
         self.login()
         self.user.groups.add(self.group2)
         response = self.client.get(reverse("base:index"))
-        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST2_", "_ELTEST3_", "_ELTEST4_")
+        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST2_", "_ELTEST4_", "_ELTEST6_")
 
     def test_index_superuser_without_group_all_extra_links(self):
         self.user.groups.clear()
@@ -166,4 +175,6 @@ class BaseViewsTestCase(TestCase, LoginCase):
         self.user.save()
         self.login()
         response = self.client.get(reverse("base:index"))
-        self._assert_extra_links(response, "_ELTEST1_", "_ELTEST2_", "_ELTEST3_", "_ELTEST4_")
+        self._assert_extra_links(
+            response, "_ELTEST1_", "_ELTEST2_", "_ELTEST3_", "_ELTEST4_", "_ELTEST5_", "_ELTEST6_"
+        )

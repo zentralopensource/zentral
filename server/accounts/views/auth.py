@@ -18,7 +18,7 @@ from realms.models import Realm
 
 from accounts.events import post_failed_verification_event
 from accounts.forms import VerifyTOTPForm, VerifyWebAuthnForm, ZentralAuthenticationForm
-from zentral.conf import settings as zentral_settings
+from zentral.conf.extra_links import get_path_extra_links, is_user_authorized_for_extra_links
 from zentral.utils.http import user_agent_and_ip_address_from_request
 
 logger = logging.getLogger("zentral.accounts.views.auth")
@@ -133,23 +133,14 @@ class VerifyWebAuthnView(BaseVerify2FView):
 
 
 class NginxAuthRequestView(View):
-    def get_external_link_authorization_groups(self):
+    def is_authorized(self):
         original_uri = self.request.META.get("HTTP_X_ORIGINAL_URI")
-        if not original_uri:
-            return
-        original_uri_first_elem = original_uri.strip("/").split("/")[0]
-        for link in zentral_settings.get('extra_links', []):
-            authorized_groups = link.get("authorized_groups")
-            if not authorized_groups:
-                continue
-            url = link.get("url")
-            if not url:
-                continue
-            if url.startswith("http") or url.startswith("//"):
-                continue
-            url_first_elem = url.strip("/").split("/")[0]
-            if url_first_elem == original_uri_first_elem:
-                return authorized_groups
+        extra_links = get_path_extra_links(original_uri)
+        if not extra_links:
+            # nginx only asks for the paths of the extra links: an unknown path is an attempt to get around them
+            logger.warning("Nginx auth request for an unknown path: %r", original_uri)
+            return False
+        return is_user_authorized_for_extra_links(self.request.user, extra_links)
 
     def get(self, request, *args, **kwargs):
         if not request.user.is_authenticated:
@@ -164,11 +155,8 @@ class NginxAuthRequestView(View):
             response.status_code = status_code
             return response
         else:
-            if not request.user.is_superuser:
-                authorized_groups = self.get_external_link_authorization_groups()
-                if authorized_groups and not request.user.group_name_set.intersection(authorized_groups):
-                    # no common groups
-                    raise PermissionDenied("Not allowed")
+            if not self.is_authorized():
+                raise PermissionDenied("Not allowed")
             response = HttpResponse("OK")
             response["X-Zentral-Username"] = request.user.username
             response["X-Zentral-Email"] = request.user.email

@@ -631,11 +631,27 @@ An IdP deactivation does not reach a superuser. The users list shows the realm u
 The gunicorn configuration file moved from `server/server/gunicorn_conf.py` to `server/gunicorn.conf.py`. gunicorn stops at start if its `--config` option gives the old path. Remove the option, and start gunicorn in the `server` directory: gunicorn reads `gunicorn.conf.py` from the directory it starts in. `--chdir` is not sufficient, because gunicorn reads the file before it changes directory. Without the file, the web workers do not send their buffered events when they stop, and the control socket of gunicorn is on.
 
 
+#### 🧨 The extra links need a relative URL and groups
+
+Zentral gives the access to the tools behind nginx, for example Grafana and Prometheus, with the extra links of its configuration:
+
+- A path that matches no relative `url` of an extra link gets a 403 error, also for a superuser. Zentral does not match an absolute `url`, for example `https://zentral/prometheus/`. Use `/prometheus/`.
+- Only a superuser sees and opens an extra link with no `authorized_groups`, or with an empty list. Give groups to each link.
+- When more than one link has the same first path element, the user must have a group of each link, to see one of them and to open it.
+- The path of a relative `url` and the `X-Original-URI` header can have only letters, digits, `_`, `-` and `/`, with no empty path element. nginx changes the other paths to find the location. Zentral refuses a header with another character, for example a query, and shows a link with another character in its path to nobody. Zentral also shows a link with no `url` to nobody.
+
+nginx must send the prefix of the protected location in the `X-Original-URI` header, not `$request_uri`. With `$request_uri`, most requests get a 403 error. In `conf/start/docker/nginx/conf.d/zentral.conf`, each protected location sets `$zentral_extra_link_uri` to its prefix. A nested location must set it too.
+
+
 ### Bug fixes
 
 SCIM does not write the username and the email of a local user, and does not update a superuser, now. SCIM updated each Zentral user that had the email or the username of the realm user: the username, the email and the active status, local users and superusers included. The password reset goes to the email, so a principal with the SCIM realm user permissions could take a local account. A SCIM write that gives an active remote user the email or the username of another Zentral user fails with a 409 error now, and not with a 500 error. A SCIM write that deactivates a remote user deactivates it, and does not write the conflicting email or username.
 
 Only the user, or a superuser with a local session, changes the username and the email of a local user now. These two attributes are credentials: a realm login finds the user with them, and the password reset goes to the email. A user with the permission to change the users could change them on another account, and then log in to it.
+
+An encoded path, or a path with `.` or `..`, does not skip the `authorized_groups` of an extra link now. nginx found the location with the decoded path, but sent the raw path to Zentral. So `/%67rafana/` opened Grafana to each logged-in user.
+
+An extra link with a string as `authorized_groups`, and not a list, is for the superusers only now. Zentral compared the names of the groups of the user with the characters of the string.
 
 Zentral keeps the time of the last SCIM write of each realm user now, and finds the SCIM realm users with it. The user portal refuses a realm user that SCIM deactivated, also when the IdP sent the user without an external ID. Before, Zentral found the SCIM realm users with the external ID only, and an inactive SCIM user without one could use the user portal. The `scim_managed` label of the `zentral_realm_users` metric uses the same rule. The upgrade sets the time for each realm user with an external ID. The other SCIM realm users get it at their next SCIM write.
 
