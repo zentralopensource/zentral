@@ -626,6 +626,11 @@ A local user that SCIM deactivates stays deactivated. Before, SCIM could activat
 An IdP deactivation does not reach a superuser. The users list shows the realm users of each user, and "SCIM inactive" next to a realm user that SCIM deactivated. The page of a user shows the SCIM status of its realm users, and the time of the last SCIM update. A superuser offboards another superuser in Zentral, with the steps in the SSO docs.
 
 
+#### 🧨 The gunicorn configuration is `server/gunicorn.conf.py`
+
+The gunicorn configuration file moved from `server/server/gunicorn_conf.py` to `server/gunicorn.conf.py`. gunicorn stops at start if its `--config` option gives the old path. Remove the option, and start gunicorn in the `server` directory: gunicorn reads `gunicorn.conf.py` from the directory it starts in. `--chdir` is not sufficient, because gunicorn reads the file before it changes directory. Without the file, the web workers do not send their buffered events when they stop, and the control socket of gunicorn is on.
+
+
 ### Bug fixes
 
 SCIM does not write the username and the email of a local user, and does not update a superuser, now. SCIM updated each Zentral user that had the email or the username of the realm user: the username, the email and the active status, local users and superusers included. The password reset goes to the email, so a principal with the SCIM realm user permissions could take a local account. A SCIM write that gives an active remote user the email or the username of another Zentral user fails with a 409 error now, and not with a 500 error. A SCIM write that deactivates a remote user deactivates it, and does not write the conflicting email or username.

@@ -89,10 +89,9 @@ KNOWN_COMMANDS = {
     "runserver": ["python", 'server/manage.py', 'runserver', '0.0.0.0:8000'],
     "gunicorn": ["gunicorn",
                  "--worker-tmp-dir", "/dev/shm",
-                 "--no-control-socket",
                  "--error-logfile", "-",
-                 "--config", "/zentral/server/server/gunicorn_conf.py",
-                 "--chdir", "/zentral/server", "server.wsgi"],
+                 "--config", "/zentral/server/gunicorn.conf.py",
+                 "server.wsgi"],
     "runworker": ["python", 'server/manage.py', 'runworker'],
     "runworkers": ["python", 'server/manage.py', 'runworkers'],
     "celery": ["celery", "-A", "server", "worker"],
@@ -112,7 +111,8 @@ TESTS_EXTRA_ENV = {
 }
 
 KNOWN_COMMANDS_CHDIR = {
-    "celery": "/zentral/server"
+    "celery": "/zentral/server",
+    "gunicorn": "/zentral/server",
 }
 
 KNOWN_COMMANDS_TRIGGERING_COLLECTSTATIC = {

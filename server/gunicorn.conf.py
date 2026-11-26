@@ -1,7 +1,12 @@
+# Without --config, gunicorn reads ./gunicorn.conf.py from the directory it starts in. --chdir does not
+# apply: gunicorn reads the file before it changes to that directory. Start gunicorn in this directory.
 import logging
 
 
-logger = logging.getLogger("server.gunicorn_conf")
+logger = logging.getLogger("server.gunicorn")
+
+
+control_socket_disable = True
 
 
 def worker_exit(server, worker):
