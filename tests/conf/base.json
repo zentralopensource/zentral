@@ -9,7 +9,7 @@
   "extra_links": [
     {
       "anchor_text": "Prometheus",
-      "url": "https://zentral/prometheus/"
+      "url": "/prometheus/"
     }
   ],
   "django": {
