@@ -68,7 +68,7 @@ googleapis-common-protos==1.72.0
 grpc-google-iam-v1==0.14.3
 grpcio==1.82.3
 grpcio-status==1.78.0
-gunicorn==23.0.0
+gunicorn==27.0.1
 h11==0.16.0
 h2==4.4.1
 hpack==4.2.0

@@ -89,6 +89,7 @@ KNOWN_COMMANDS = {
     "runserver": ["python", 'server/manage.py', 'runserver', '0.0.0.0:8000'],
     "gunicorn": ["gunicorn",
                  "--worker-tmp-dir", "/dev/shm",
+                 "--no-control-socket",
                  "--error-logfile", "-",
                  "--config", "/zentral/server/server/gunicorn_conf.py",
                  "--chdir", "/zentral/server", "server.wsgi"],
