@@ -10,6 +10,7 @@ from kombu.utils import json
 from google.cloud import pubsub_v1
 from google.oauth2 import service_account
 from zentral.conf import settings
+from zentral.conf.config import ConfigDict
 from zentral.core.queues.backends.base import BaseEventQueues
 from zentral.core.queues.compression import compress_raw_event_if_needed
 from zentral.core.queues.exceptions import RetryLater
@@ -63,8 +64,8 @@ class EnrichWorker(ConsumerProducer):
         ("produced_events", "event_type"),
     )
 
-    def __init__(self, events_topic, enriched_events_topic, credentials, enrich_event):
-        super().__init__(events_topic, enriched_events_topic, credentials)
+    def __init__(self, events_topic, enriched_events_topic, credentials, enrich_event, **kwargs):
+        super().__init__(events_topic, enriched_events_topic, credentials, **kwargs)
         self.enrich_event = enrich_event
 
     def callback(self, message):
@@ -90,8 +91,8 @@ class ProcessWorker(Consumer):
         ("processed_events", "event_type"),
     )
 
-    def __init__(self, enriched_events_topic, credentials, process_event):
-        super().__init__(enriched_events_topic, credentials)
+    def __init__(self, enriched_events_topic, credentials, process_event, **kwargs):
+        super().__init__(enriched_events_topic, credentials, **kwargs)
         self.process_event = process_event
 
     def callback(self, message):
@@ -108,10 +109,10 @@ class StoreWorker(Consumer):
         ("stored_events", "event_type"),
     )
 
-    def __init__(self, enriched_events_topic, credentials, event_store):
+    def __init__(self, enriched_events_topic, credentials, event_store, **kwargs):
         self.name = f"store worker {event_store.name}"
         self.subscription_id = f"{event_store.slug}-store-enriched-events-subscription"
-        super().__init__(enriched_events_topic, credentials)
+        super().__init__(enriched_events_topic, credentials, **kwargs)
         self.event_store = event_store
 
     def callback(self, message):
@@ -243,10 +244,10 @@ class BulkStoreWorker(BaseWorker):
     max_event_age_seconds = 5
     receive_thread_count = 2  # TODO verify
 
-    def __init__(self, enriched_events_topic, credentials, event_store):
+    def __init__(self, enriched_events_topic, credentials, event_store, **kwargs):
         self.name = f"store worker {event_store.name}"
         self.subscription_id = f"{event_store.slug}-store-enriched-events-subscription"
-        super().__init__(enriched_events_topic, credentials)
+        super().__init__(enriched_events_topic, credentials, **kwargs)
         self.event_store = event_store
         # threading
         self.process_message_queue = queue.Queue(maxsize=self.event_store.batch_size)
@@ -390,6 +391,15 @@ class EventQueues(BaseEventQueues):
             credentials = service_account.Credentials.from_service_account_file(credentials_file)
             self.credentials = credentials.with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
 
+        # subscriptions
+        subscription_tags = config_d.get("subscription_tags")
+        if isinstance(subscription_tags, ConfigDict):
+            subscription_tags = subscription_tags.serialize()
+        self.worker_kwargs = {
+            "subscription_id_prefix": config_d.get("subscription_id_prefix", ""),
+            "subscription_tags": subscription_tags,
+        }
+
         # publisher client
         self.publisher_client = None
         self._publisher_lock = threading.Lock()
@@ -404,20 +414,21 @@ class EventQueues(BaseEventQueues):
         self.publisher_client.publish(topic, message, **attributes)
 
     def get_preprocess_worker(self):
-        return PreprocessWorker(self.raw_events_topic, self.events_topic, self.credentials)
+        return PreprocessWorker(self.raw_events_topic, self.events_topic, self.credentials, **self.worker_kwargs)
 
     def get_enrich_worker(self, enrich_event):
-        return EnrichWorker(self.events_topic, self.enriched_events_topic, self.credentials, enrich_event)
+        return EnrichWorker(self.events_topic, self.enriched_events_topic, self.credentials, enrich_event,
+                            **self.worker_kwargs)
 
     def get_process_worker(self, process_event):
-        return ProcessWorker(self.enriched_events_topic, self.credentials, process_event)
+        return ProcessWorker(self.enriched_events_topic, self.credentials, process_event, **self.worker_kwargs)
 
     def get_store_worker(self, event_store):
         if event_store.batch_size > 1:
             worker_class = BulkStoreWorker
         else:
             worker_class = StoreWorker
-        return worker_class(self.enriched_events_topic, self.credentials, event_store)
+        return worker_class(self.enriched_events_topic, self.credentials, event_store, **self.worker_kwargs)
 
     def post_raw_event(self, routing_key, raw_event):
         self._publish(self.raw_events_topic, compress_raw_event_if_needed(raw_event), routing_key=routing_key)

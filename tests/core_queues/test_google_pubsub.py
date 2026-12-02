@@ -1,7 +1,11 @@
 from unittest.mock import Mock, patch
+from google.api_core.exceptions import AlreadyExists, NotFound, PermissionDenied
+from google.cloud import pubsub_v1
 from django.test import TestCase
 from kombu.utils import json
-from zentral.core.queues.backends.google_pubsub import EventQueues, PreprocessWorker
+from zentral.core.queues.backends.google_pubsub import (BulkStoreWorker, EnrichWorker, EventQueues,
+                                                        PreprocessWorker, ProcessWorker, StoreWorker)
+from zentral.conf.config import ConfigDict
 from zentral.core.queues.backends.google_pubsub.consumer import BaseWorker
 from zentral.core.queues.compression import COMPRESSED_RAW_EVENT_KEY, decompress_raw_event
 from zentral.core.queues.exceptions import RetryLater
@@ -118,3 +122,216 @@ class GooglePubSubBaseWorkerTestCase(TestCase):
         self.assertEqual(worker.run(), 1)
         setup_signal_handler.assert_not_called()
         worker.do_run.assert_not_called()
+
+    # subscriptions
+
+    @staticmethod
+    def get_namespaced_queues():
+        return EventQueues({
+            "topics": {
+                "raw_events": "projects/p/topics/t-raw-events-topic",
+                "events": "projects/p/topics/t-events-topic",
+                "enriched_events": "projects/p/topics/t-enriched-events-topic",
+            },
+            "subscription_id_prefix": "t-",
+            "subscription_tags": {"tagKeys/1": "tagValues/2"},
+        })
+
+    @staticmethod
+    def get_worker(topic="projects/p/topics/events", **kwargs):
+        worker = BaseWorker(topic, None, **kwargs)
+        worker.subscription_id = "events-subscription"
+        worker.subscriber_client = Mock()
+        return worker
+
+    def test_default_subscription_paths(self):
+        eq = GooglePubSubQueuesTestCase.get_queues()
+        event_store = Mock(slug="splunk", batch_size=1)
+        event_store.name = "Splunk"
+        for worker, path in ((eq.get_preprocess_worker(), "projects/p/subscriptions/raw-events-subscription"),
+                             (eq.get_enrich_worker(Mock()), "projects/p/subscriptions/events-subscription"),
+                             (eq.get_process_worker(Mock()),
+                              "projects/p/subscriptions/process-enriched-events-subscription"),
+                             (eq.get_store_worker(event_store),
+                              "projects/p/subscriptions/splunk-store-enriched-events-subscription")):
+            self.assertEqual(worker.subscription_path, path)
+            self.assertIsNone(worker.subscription_tags)
+
+    def test_namespaced_subscription_paths(self):
+        eq = self.get_namespaced_queues()
+        event_store = Mock(slug="splunk", batch_size=1)
+        event_store.name = "Splunk"
+        bulk_event_store = Mock(slug="clickhouse", batch_size=100)
+        bulk_event_store.name = "ClickHouse"
+        for worker_class, worker, path in (
+            (PreprocessWorker, eq.get_preprocess_worker(), "projects/p/subscriptions/t-raw-events-subscription"),
+            (EnrichWorker, eq.get_enrich_worker(Mock()), "projects/p/subscriptions/t-events-subscription"),
+            (ProcessWorker, eq.get_process_worker(Mock()),
+             "projects/p/subscriptions/t-process-enriched-events-subscription"),
+            (StoreWorker, eq.get_store_worker(event_store),
+             "projects/p/subscriptions/t-splunk-store-enriched-events-subscription"),
+            (BulkStoreWorker, eq.get_store_worker(bulk_event_store),
+             "projects/p/subscriptions/t-clickhouse-store-enriched-events-subscription"),
+        ):
+            self.assertIsInstance(worker, worker_class)
+            self.assertEqual(worker.subscription_path, path)
+            self.assertEqual(worker.subscription_tags, {"tagKeys/1": "tagValues/2"})
+
+    def test_ensure_subscription_created(self):
+        worker = self.get_worker()
+        worker.ensure_subscription()
+        worker.subscriber_client.create_subscription.assert_called_once_with(
+            request={"name": "projects/p/subscriptions/events-subscription",
+                     "topic": "projects/p/topics/events"}
+        )
+        worker.subscriber_client.get_subscription.assert_not_called()
+
+    def test_ensure_subscription_created_with_tags(self):
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.ack_deadline_seconds = 60
+        worker.ensure_subscription()
+        worker.subscriber_client.create_subscription.assert_called_once_with(
+            request={"name": "projects/p/subscriptions/t-events-subscription",
+                     "topic": "projects/p/topics/events",
+                     "ack_deadline_seconds": 60,
+                     "tags": {"tagKeys/1": "tagValues/2"}}
+        )
+
+    def test_ensure_subscription_exists(self):
+        worker = self.get_worker()
+        worker.subscriber_client.create_subscription.side_effect = AlreadyExists("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/events-subscription",
+            topic="projects/p/topics/events",
+            ack_deadline_seconds=10,
+        )
+        worker.ensure_subscription()
+        worker.subscriber_client.get_subscription.assert_called_once_with(
+            request={"subscription": "projects/p/subscriptions/events-subscription"}
+        )
+        worker.subscriber_client.update_subscription.assert_not_called()
+
+    def test_ensure_subscription_exists_update_ack_deadline(self):
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.ack_deadline_seconds = 60
+        worker.subscriber_client.create_subscription.side_effect = AlreadyExists("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-events-subscription",
+            topic="projects/p/topics/events",
+            ack_deadline_seconds=10,
+        )
+        worker.ensure_subscription()
+        worker.subscriber_client.update_subscription.assert_called_once()
+        request = worker.subscriber_client.update_subscription.call_args.kwargs["request"]
+        self.assertEqual(request["subscription"].ack_deadline_seconds, 60)
+        # the tags are only given at creation
+        self.assertEqual(dict(request["subscription"].tags), {})
+        self.assertEqual(list(request["update_mask"].paths), ["ack_deadline_seconds"])
+
+    def test_ensure_subscription_exists_different_topic(self):
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.subscriber_client.create_subscription.side_effect = AlreadyExists("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-events-subscription",
+            topic="projects/p/topics/other-events",
+        )
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub.consumer", level="ERROR") as cm:
+            with self.assertRaises(ValueError):
+                worker.ensure_subscription()
+        self.assertIn("has a different topic: 'projects/p/topics/other-events'", cm.output[0])
+
+    def test_ensure_subscription_exists_different_filter(self):
+        worker = self.get_worker()
+        worker.subscriber_client.create_subscription.side_effect = AlreadyExists("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/events-subscription",
+            topic="projects/p/topics/events",
+            filter='attributes.event_type = "yolo"',
+        )
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub.consumer", level="ERROR"):
+            with self.assertRaises(ValueError):
+                worker.ensure_subscription()
+
+    def test_ensure_subscription_created_by_someone_else(self):
+        # the service account cannot attach a subscription to the topic, but Terraform created it
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.subscriber_client.create_subscription.side_effect = PermissionDenied("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-events-subscription",
+            topic="projects/p/topics/events",
+        )
+        worker.ensure_subscription()
+        worker.subscriber_client.get_subscription.assert_called_once_with(
+            request={"subscription": "projects/p/subscriptions/t-events-subscription"}
+        )
+
+    def test_ensure_subscription_cannot_be_created_nor_read(self):
+        for get_exception in (NotFound("yolo"), PermissionDenied("fomo")):
+            worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+            worker.subscriber_client.create_subscription.side_effect = PermissionDenied("yolo")
+            worker.subscriber_client.get_subscription.side_effect = get_exception
+            with self.assertLogs("zentral.core.queues.backends.google_pubsub.consumer", level="ERROR") as cm:
+                with self.assertRaises(ValueError):
+                    worker.ensure_subscription()
+            self.assertEqual(len(cm.output), 1)
+            self.assertIn("cannot create subscription projects/p/subscriptions/t-events-subscription: 403 yolo, "
+                          f"and cannot get it: {get_exception}", cm.output[0])
+
+    def test_ensure_subscription_created_by_someone_else_different_ack_deadline(self):
+        # the subscription is not updated, and the worker runs
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.ack_deadline_seconds = 60
+        worker.subscriber_client.create_subscription.side_effect = PermissionDenied("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-events-subscription",
+            topic="projects/p/topics/events",
+            ack_deadline_seconds=10,
+        )
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub.consumer", level="ERROR") as cm:
+            worker.ensure_subscription()
+        self.assertEqual(
+            cm.output,
+            ["ERROR:zentral.core.queues.backends.google_pubsub.consumer:UNDEFINED - "
+             "subscription projects/p/subscriptions/t-events-subscription ack_deadline_seconds is 10, not 60"]
+        )
+        worker.subscriber_client.update_subscription.assert_not_called()
+
+    def test_ensure_subscription_exists_ack_deadline_update_denied(self):
+        # the worker runs
+        worker = self.get_worker(subscription_id_prefix="t-", subscription_tags={"tagKeys/1": "tagValues/2"})
+        worker.ack_deadline_seconds = 60
+        worker.subscriber_client.create_subscription.side_effect = AlreadyExists("yolo")
+        worker.subscriber_client.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-events-subscription",
+            topic="projects/p/topics/events",
+            ack_deadline_seconds=10,
+        )
+        worker.subscriber_client.update_subscription.side_effect = PermissionDenied("fomo")
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub.consumer", level="ERROR") as cm:
+            worker.ensure_subscription()
+        self.assertIn("cannot update subscription projects/p/subscriptions/t-events-subscription "
+                      "ack_deadline_seconds: 403 fomo", cm.output[0])
+        worker.subscriber_client.update_subscription.assert_called_once()
+
+    def test_subscription_options_from_the_zentral_config(self):
+        # the options come from the Zentral configuration, a ConfigDict
+        eq = EventQueues(ConfigDict({
+            "backend": "zentral.core.queues.backends.google_pubsub",
+            "topics": {
+                "raw_events": "projects/p/topics/t-raw-events-topic",
+                "events": "projects/p/topics/t-events-topic",
+                "enriched_events": "projects/p/topics/t-enriched-events-topic",
+            },
+            "subscription_id_prefix": "t-",
+            "subscription_tags": {"tagKeys/1": "tagValues/2"},
+        }))
+        worker = eq.get_process_worker(Mock())
+        self.assertEqual(worker.subscription_path, "projects/p/subscriptions/t-process-enriched-events-subscription")
+        self.assertIs(type(worker.subscription_tags), dict)
+        self.assertEqual(worker.subscription_tags, {"tagKeys/1": "tagValues/2"})
+        worker.subscriber_client = Mock()
+        worker.ensure_subscription()
+        request = worker.subscriber_client.create_subscription.call_args.kwargs["request"]
+        self.assertIs(type(request["tags"]), dict)
+        # the protobuf message accepts the request
+        self.assertEqual(dict(pubsub_v1.types.Subscription(**request).tags), {"tagKeys/1": "tagValues/2"})

@@ -2,7 +2,7 @@ import logging
 import signal
 from kombu.utils import json
 from django.utils.functional import cached_property
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, NotFound, PermissionDenied
 from google.cloud import pubsub_v1
 from zentral.utils.signals import setup_signal_handler
 
@@ -16,9 +16,13 @@ class BaseWorker:
     ack_deadline_seconds = None
     counters = None
 
-    def __init__(self, topic, credentials):
+    def __init__(self, topic, credentials, subscription_id_prefix="", subscription_tags=None):
         self.topic = topic
         self.credentials = credentials
+        # The deployments that share a project have their own prefix. Their subscriptions are
+        # tagged, and the IAM conditions on the tags give them access to their own subscriptions.
+        self.subscription_id_prefix = subscription_id_prefix or ""
+        self.subscription_tags = dict(subscription_tags) if subscription_tags else None
 
     # subscriber API
 
@@ -31,7 +35,9 @@ class BaseWorker:
     def subscription_path(self):
         self.log_debug("build subscription path")
         project_id = self.topic.split("/")[1]
-        return pubsub_v1.SubscriberClient.subscription_path(project_id, self.subscription_id)
+        return pubsub_v1.SubscriberClient.subscription_path(
+            project_id, f"{self.subscription_id_prefix}{self.subscription_id}"
+        )
 
     def ensure_subscription(self):
         self.log_debug("ensure subscription")
@@ -42,13 +48,36 @@ class BaseWorker:
         }
         if self.ack_deadline_seconds is not None:
             sub_kwargs["ack_deadline_seconds"] = self.ack_deadline_seconds
+        create_kwargs = dict(sub_kwargs)
+        if self.subscription_tags:
+            create_kwargs["tags"] = self.subscription_tags
         try:
-            self.subscriber_client.create_subscription(request=sub_kwargs)
-        except AlreadyExists:
-            self.log_info("subscription %s already exists", self.subscription_path)
+            self.subscriber_client.create_subscription(request=create_kwargs)
+        except (AlreadyExists, PermissionDenied) as create_e:
+            # PermissionDenied: the subscription can be created by someone else, e.g. Terraform,
+            # when the service account cannot attach a subscription to the topic.
+            managed_elsewhere = isinstance(create_e, PermissionDenied)
+            if managed_elsewhere:
+                self.log_info("cannot create subscription %s: %s. Verify that it exists.",
+                              self.subscription_path, create_e)
+            else:
+                self.log_info("subscription %s already exists", self.subscription_path)
+            try:
+                response = self.subscriber_client.get_subscription(request={"subscription": self.subscription_path})
+            except (NotFound, PermissionDenied) as get_e:
+                if managed_elsewhere:
+                    self.log_error("cannot create subscription %s: %s, and cannot get it: %s",
+                                   self.subscription_path, create_e, get_e)
+                else:
+                    self.log_error("cannot get subscription %s: %s", self.subscription_path, get_e)
+                raise ValueError
+            # verify topic, in case someone else created a subscription with the same name
+            if response.topic != self.topic:
+                self.log_error("existing subscription %s has a different topic: '%s'",
+                               self.subscription_path, response.topic)
+                raise ValueError
             # verify filter
             config_filter = sub_kwargs.pop("filter", "")
-            response = self.subscriber_client.get_subscription(request={"subscription": self.subscription_path})
             if response.filter != config_filter:
                 self.log_error("existing subscription %s has a different filter: '%s'",
                                self.subscription_path, response.filter)
@@ -56,12 +85,22 @@ class BaseWorker:
             # update ack_deadline_seconds if necessary
             config_ack_deadline_seconds = sub_kwargs.get("ack_deadline_seconds")
             if config_ack_deadline_seconds and config_ack_deadline_seconds != response.ack_deadline_seconds:
+                if managed_elsewhere:
+                    # do not change a subscription managed by someone else
+                    self.log_error("subscription %s ack_deadline_seconds is %s, not %s",
+                                   self.subscription_path, response.ack_deadline_seconds,
+                                   config_ack_deadline_seconds)
+                    return
                 self.log_info("update subcription %s ack_deadline_seconds", self.subscription_path)
                 subscription = pubsub_v1.types.Subscription(**sub_kwargs)
                 update_mask = pubsub_v1.types.FieldMask(paths=["ack_deadline_seconds"])
-                self.subscriber_client.update_subscription(
-                    request={"subscription": subscription, "update_mask": update_mask}
-                )
+                try:
+                    self.subscriber_client.update_subscription(
+                        request={"subscription": subscription, "update_mask": update_mask}
+                    )
+                except PermissionDenied as update_e:
+                    self.log_error("cannot update subscription %s ack_deadline_seconds: %s",
+                                   self.subscription_path, update_e)
         else:
             self.log_info("subscription %s created", self.subscription_path)
 
@@ -135,8 +174,8 @@ class BaseWorker:
 
 
 class Consumer(BaseWorker):
-    def __init__(self, topic, credentials):
-        super().__init__(topic, credentials)
+    def __init__(self, topic, credentials, **kwargs):
+        super().__init__(topic, credentials, **kwargs)
         self.pull_future = None
 
     def shutdown(self, error=False):
@@ -168,8 +207,8 @@ class Consumer(BaseWorker):
 
 
 class ConsumerProducer(Consumer):
-    def __init__(self, in_topic, out_topic, credentials):
-        super().__init__(in_topic, credentials)
+    def __init__(self, in_topic, out_topic, credentials, **kwargs):
+        super().__init__(in_topic, credentials, **kwargs)
         self.out_topic = out_topic
 
     @cached_property
