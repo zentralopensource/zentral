@@ -108,6 +108,8 @@ class AWSSQSPasswordResetHandler(BasePasswordResetHandler):
 
 
 class GCPPubSubPasswordResetHandler(BasePasswordResetHandler):
+    publish_timeout = 10  # seconds, well under the gunicorn worker timeout
+
     def __init__(self, config):
         super().__init__(config)
         self.topic = config["topic"]
@@ -120,10 +122,14 @@ class GCPPubSubPasswordResetHandler(BasePasswordResetHandler):
         return self._client
 
     def send_password_reset_context(self, context):
-        self.get_client().publish(
+        future = self.get_client().publish(
             self.topic,
             json.dumps(context).encode("utf-8"),
         )
+        # The publisher client sends the messages in a background thread.
+        # Wait for this one to be sent: a short-lived process could exit before,
+        # and a publish error must be raised here, not lost in the future.
+        future.result(timeout=self.publish_timeout)
 
 
 def get_password_reset_handler():

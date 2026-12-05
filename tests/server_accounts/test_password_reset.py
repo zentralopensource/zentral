@@ -112,7 +112,8 @@ class PasswordResetTestCase(TestCase):
         client = Mock()
         pc.return_value = client
         handler = GCPPubSubPasswordResetHandler({"topic": "yolo"})
-        handler.send_password_reset(self.user)
+        with self.assertLogs("zentral.accounts.password_reset", level="INFO") as cm:
+            handler.send_password_reset(self.user)
         self.assertEqual(len(client.publish.call_args_list), 1)
         topic, json_payload = client.publish.call_args_list[0][0]
         self.assertEqual(topic, "yolo")
@@ -126,3 +127,29 @@ class PasswordResetTestCase(TestCase):
              "invitation": False}
         )
         self.assertTrue(reset_url.startswith("https://"))
+        # the handler waits for the message to be sent
+        client.publish.return_value.result.assert_called_once_with(timeout=10)
+        self.assertEqual(
+            cm.output,
+            [f"INFO:zentral.accounts.password_reset:GCPPubSubPasswordResetHandler: "
+             f"password reset sent to user {self.user.pk}"]
+        )
+
+    @patch("google.cloud.pubsub_v1.PublisherClient")
+    def test_gcp_pub_sub_send_invitation_publish_error(self, pc):
+        client = Mock()
+        client.publish.return_value.result.side_effect = Exception("permission denied")
+        pc.return_value = client
+        handler = GCPPubSubPasswordResetHandler({"topic": "yolo"})
+        with self.assertLogs("zentral.accounts.password_reset", level="INFO") as cm:
+            handler.send_password_reset(self.user, invitation=True)
+        self.assertEqual(len(client.publish.call_args_list), 1)
+        client.publish.return_value.result.assert_called_once_with(timeout=10)
+        self.assertEqual(len(cm.records), 1)
+        record = cm.records[0]
+        self.assertEqual(record.levelname, "ERROR")
+        self.assertEqual(
+            record.getMessage(),
+            f"GCPPubSubPasswordResetHandler: could not send invitation to user {self.user.pk}"
+        )
+        self.assertEqual(str(record.exc_info[1]), "permission denied")
