@@ -16,3 +16,4 @@ google-cloud-kms
 
 # Zentral google_pubsub queues backend
 google-cloud-pubsub<3
+google-cloud-resource-manager

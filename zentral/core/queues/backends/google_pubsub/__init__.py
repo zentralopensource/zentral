@@ -5,9 +5,11 @@ import queue
 import random
 import threading
 import time
+from urllib.parse import quote
 from django.utils.functional import cached_property
 from kombu.utils import json
-from google.cloud import pubsub_v1
+from google.api_core.exceptions import GoogleAPIError, NotFound
+from google.cloud import pubsub_v1, resourcemanager_v3
 from google.oauth2 import service_account
 from zentral.conf import settings
 from zentral.conf.config import ConfigDict
@@ -19,6 +21,10 @@ from .consumer import BaseWorker, Consumer, ConsumerProducer
 
 
 logger = logging.getLogger('zentral.core.queues.backends.google_pubsub')
+
+
+def get_store_subscription_id(event_store):
+    return f"{event_store.slug}-store-enriched-events-subscription"
 
 
 class PreprocessWorker(ConsumerProducer):
@@ -111,7 +117,7 @@ class StoreWorker(Consumer):
 
     def __init__(self, enriched_events_topic, credentials, event_store, **kwargs):
         self.name = f"store worker {event_store.name}"
-        self.subscription_id = f"{event_store.slug}-store-enriched-events-subscription"
+        self.subscription_id = get_store_subscription_id(event_store)
         super().__init__(enriched_events_topic, credentials, **kwargs)
         self.event_store = event_store
 
@@ -246,7 +252,7 @@ class BulkStoreWorker(BaseWorker):
 
     def __init__(self, enriched_events_topic, credentials, event_store, **kwargs):
         self.name = f"store worker {event_store.name}"
-        self.subscription_id = f"{event_store.slug}-store-enriched-events-subscription"
+        self.subscription_id = get_store_subscription_id(event_store)
         super().__init__(enriched_events_topic, credentials, **kwargs)
         self.event_store = event_store
         # threading
@@ -376,6 +382,8 @@ class BulkStoreWorker(BaseWorker):
 
 
 class EventQueues(BaseEventQueues):
+    tag_binding_deletion_timeout = 60
+
     def __init__(self, config_d):
         super().__init__(config_d)
         # topics
@@ -429,6 +437,52 @@ class EventQueues(BaseEventQueues):
         else:
             worker_class = StoreWorker
         return worker_class(self.enriched_events_topic, self.credentials, event_store, **self.worker_kwargs)
+
+    def mark_store_worker_queue_for_deletion(self, event_store):
+        # Best effort, so that a store can still be deleted without the permissions. A subscription left behind
+        # expires after 31 days without a subscriber, unless it was created with another expiration policy.
+        subscriber_client = pubsub_v1.SubscriberClient(credentials=self.credentials)
+        project_id = self.enriched_events_topic.split("/")[1]
+        subscription_id = f"{self.worker_kwargs['subscription_id_prefix']}{get_store_subscription_id(event_store)}"
+        subscription_path = f"projects/{project_id}/subscriptions/{subscription_id}"
+        try:
+            try:
+                subscription = subscriber_client.get_subscription(request={"subscription": subscription_path})
+            except NotFound:
+                logger.warning("Missing subscription %s cannot be deleted", subscription_path)
+                return
+            if subscription.topic != self.enriched_events_topic:
+                logger.error("Subscription %s has a different topic: '%s'. Not deleted.",
+                             subscription_path, subscription.topic)
+                return
+            if self.worker_kwargs["subscription_tags"]:
+                # Pub/Sub removes the bindings of the inline tags hours after the deletion of the subscription.
+                # Until then, nobody can list or delete them, and their tag values cannot be deleted.
+                self._delete_subscription_tag_bindings(project_id, subscription_id)
+            try:
+                subscriber_client.delete_subscription(request={"subscription": subscription_path})
+            except NotFound:
+                pass
+        except (GoogleAPIError, TimeoutError):
+            logger.exception("Could not delete subscription %s", subscription_path)
+        else:
+            logger.info("Subscription %s deleted", subscription_path)
+
+    def _delete_subscription_tag_bindings(self, project_id, subscription_id):
+        # the tag bindings use the project number
+        project = resourcemanager_v3.ProjectsClient(credentials=self.credentials).get_project(
+            name=f"projects/{project_id}"
+        )
+        project_number = project.name.split("/")[1]
+        parent = f"//pubsub.googleapis.com/projects/{project_number}/subscriptions/{subscription_id}"
+        tag_bindings_client = resourcemanager_v3.TagBindingsClient(credentials=self.credentials)
+        for tag_value in self.worker_kwargs["subscription_tags"].values():
+            name = f"tagBindings/{quote(parent, safe='')}/{tag_value}"
+            try:
+                tag_bindings_client.delete_tag_binding(name=name).result(timeout=self.tag_binding_deletion_timeout)
+            except NotFound:
+                continue
+            logger.info("Tag binding %s deleted", name)
 
     def post_raw_event(self, routing_key, raw_event):
         self._publish(self.raw_events_topic, compress_raw_event_if_needed(raw_event), routing_key=routing_key)

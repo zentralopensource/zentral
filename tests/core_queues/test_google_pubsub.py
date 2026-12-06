@@ -1,6 +1,6 @@
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from google.api_core.exceptions import AlreadyExists, NotFound, PermissionDenied
-from google.cloud import pubsub_v1
+from google.cloud import pubsub_v1, resourcemanager_v3
 from django.test import TestCase
 from kombu.utils import json
 from zentral.core.queues.backends.google_pubsub import (BulkStoreWorker, EnrichWorker, EventQueues,
@@ -335,3 +335,128 @@ class GooglePubSubBaseWorkerTestCase(TestCase):
         self.assertIs(type(request["tags"]), dict)
         # the protobuf message accepts the request
         self.assertEqual(dict(pubsub_v1.types.Subscription(**request).tags), {"tagKeys/1": "tagValues/2"})
+
+    # store subscription deletion
+
+    @staticmethod
+    def get_store_subscription_clients(topic="projects/p/topics/t-enriched-events-topic"):
+        clients = Mock()
+        clients.subscriber.get_subscription.return_value = pubsub_v1.types.Subscription(
+            name="projects/p/subscriptions/t-splunk-store-enriched-events-subscription",
+            topic=topic,
+        )
+        clients.projects.get_project.return_value = resourcemanager_v3.Project(name="projects/123")
+        return clients
+
+    def delete_store_subscription(self, eq, clients):
+        event_store = Mock(slug="splunk")
+        with patch("zentral.core.queues.backends.google_pubsub.pubsub_v1.SubscriberClient",
+                   return_value=clients.subscriber), \
+             patch("zentral.core.queues.backends.google_pubsub.resourcemanager_v3.ProjectsClient",
+                   return_value=clients.projects), \
+             patch("zentral.core.queues.backends.google_pubsub.resourcemanager_v3.TagBindingsClient",
+                   return_value=clients.tag_bindings):
+            eq.mark_store_worker_queue_for_deletion(event_store)
+
+    def test_delete_store_subscription(self):
+        clients = self.get_store_subscription_clients(topic="projects/p/topics/enriched-events")
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+            self.delete_store_subscription(GooglePubSubQueuesTestCase.get_queues(), clients)
+        self.assertEqual(
+            cm.output,
+            ["INFO:zentral.core.queues.backends.google_pubsub:"
+             "Subscription projects/p/subscriptions/splunk-store-enriched-events-subscription deleted"]
+        )
+        self.assertEqual(
+            clients.mock_calls,
+            [call.subscriber.get_subscription(
+                request={"subscription": "projects/p/subscriptions/splunk-store-enriched-events-subscription"}
+             ),
+             call.subscriber.delete_subscription(
+                request={"subscription": "projects/p/subscriptions/splunk-store-enriched-events-subscription"}
+             )]
+        )
+
+    def test_delete_namespaced_store_subscription(self):
+        clients = self.get_store_subscription_clients()
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+            self.delete_store_subscription(self.get_namespaced_queues(), clients)
+        tag_binding_name = (
+            "tagBindings/%2F%2Fpubsub.googleapis.com%2Fprojects%2F123%2Fsubscriptions"
+            "%2Ft-splunk-store-enriched-events-subscription/tagValues/2"
+        )
+        self.assertEqual(
+            cm.output,
+            [f"INFO:zentral.core.queues.backends.google_pubsub:Tag binding {tag_binding_name} deleted",
+             "INFO:zentral.core.queues.backends.google_pubsub:"
+             "Subscription projects/p/subscriptions/t-splunk-store-enriched-events-subscription deleted"]
+        )
+        self.assertEqual(
+            clients.mock_calls,
+            [call.subscriber.get_subscription(
+                request={"subscription": "projects/p/subscriptions/t-splunk-store-enriched-events-subscription"}
+             ),
+             call.projects.get_project(name="projects/p"),
+             call.tag_bindings.delete_tag_binding(name=tag_binding_name),
+             call.tag_bindings.delete_tag_binding().result(timeout=60),
+             call.subscriber.delete_subscription(
+                request={"subscription": "projects/p/subscriptions/t-splunk-store-enriched-events-subscription"}
+             )]
+        )
+
+    def test_delete_namespaced_store_subscription_already_deleted(self):
+        clients = self.get_store_subscription_clients()
+        clients.tag_bindings.delete_tag_binding.side_effect = NotFound("yolo")
+        clients.subscriber.delete_subscription.side_effect = NotFound("fomo")
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+            self.delete_store_subscription(self.get_namespaced_queues(), clients)
+        self.assertEqual(
+            cm.output,
+            ["INFO:zentral.core.queues.backends.google_pubsub:"
+             "Subscription projects/p/subscriptions/t-splunk-store-enriched-events-subscription deleted"]
+        )
+        clients.tag_bindings.delete_tag_binding.assert_called_once()
+        clients.subscriber.delete_subscription.assert_called_once()
+
+    def test_delete_missing_store_subscription(self):
+        clients = self.get_store_subscription_clients()
+        clients.subscriber.get_subscription.side_effect = NotFound("yolo")
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+            self.delete_store_subscription(self.get_namespaced_queues(), clients)
+        self.assertEqual(
+            cm.output,
+            ["WARNING:zentral.core.queues.backends.google_pubsub:Missing subscription "
+             "projects/p/subscriptions/t-splunk-store-enriched-events-subscription cannot be deleted"]
+        )
+        clients.projects.get_project.assert_not_called()
+        clients.tag_bindings.delete_tag_binding.assert_not_called()
+        clients.subscriber.delete_subscription.assert_not_called()
+
+    def test_delete_store_subscription_different_topic(self):
+        clients = self.get_store_subscription_clients(topic="projects/p/topics/u-enriched-events-topic")
+        with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+            self.delete_store_subscription(self.get_namespaced_queues(), clients)
+        self.assertEqual(
+            cm.output,
+            ["ERROR:zentral.core.queues.backends.google_pubsub:Subscription "
+             "projects/p/subscriptions/t-splunk-store-enriched-events-subscription has a different topic: "
+             "'projects/p/topics/u-enriched-events-topic'. Not deleted."]
+        )
+        clients.projects.get_project.assert_not_called()
+        clients.tag_bindings.delete_tag_binding.assert_not_called()
+        clients.subscriber.delete_subscription.assert_not_called()
+
+    def test_delete_store_subscription_tag_binding_error(self):
+        for side_effect, error in ((PermissionDenied("yolo"), "403 yolo"),
+                                   (TimeoutError("fomo"), "fomo")):
+            clients = self.get_store_subscription_clients()
+            clients.tag_bindings.delete_tag_binding.return_value.result.side_effect = side_effect
+            with self.assertLogs("zentral.core.queues.backends.google_pubsub", level="INFO") as cm:
+                self.delete_store_subscription(self.get_namespaced_queues(), clients)
+            self.assertEqual(len(cm.output), 1)
+            self.assertTrue(cm.output[0].startswith(
+                "ERROR:zentral.core.queues.backends.google_pubsub:Could not delete subscription "
+                "projects/p/subscriptions/t-splunk-store-enriched-events-subscription\n"
+            ))
+            self.assertTrue(cm.output[0].endswith(error))
+            clients.subscriber.delete_subscription.assert_not_called()
