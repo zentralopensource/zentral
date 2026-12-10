@@ -651,6 +651,8 @@ nginx must send the prefix of the protected location in the `X-Original-URI` hea
 
 ### Bug fixes
 
+The web requests do not use the read-only database (`POSTGRES_RO_HOST`) anymore. It inherited `ATOMIC_REQUESTS` from the default database, so each request opened a transaction on it and checked its connection with a query, although only the inventory exports read from it. While the read replica was unavailable — a reboot, a maintenance, a failure — every request waited, the health check included, and the whole web tier stopped answering. Behind an RDS Proxy, a request could wait up to the borrow timeout of the proxy. The inventory exports still read from the read-only database, in their own transactions.
+
 SCIM does not write the username and the email of a local user, and does not update a superuser, now. SCIM updated each Zentral user that had the email or the username of the realm user: the username, the email and the active status, local users and superusers included. The password reset goes to the email, so a principal with the SCIM realm user permissions could take a local account. A SCIM write that gives an active remote user the email or the username of another Zentral user fails with a 409 error now, and not with a 500 error. A SCIM write that deactivates a remote user deactivates it, and does not write the conflicting email or username.
 
 Only the user, or a superuser with a local session, changes the username and the email of a local user now. These two attributes are credentials: a realm login finds the user with them, and the password reset goes to the email. A user with the permission to change the users could change them on another account, and then log in to it.

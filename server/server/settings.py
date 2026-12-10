@@ -193,39 +193,48 @@ WSGI_APPLICATION = 'server.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'ATOMIC_REQUESTS': True,
-        'CONN_MAX_AGE': 3600,
-        # idle persistent connections may be closed by the DB server or a connection pooler; verify before reuse
-        'CONN_HEALTH_CHECKS': True,
-        # cap connection setup so a stalled connect fails fast rather than hanging the request
-        'OPTIONS': {'connect_timeout': 10}
-    }
-}
-# Populate DATABASES with the following variables from the zentral conf:
+# Built with the following variables from the zentral conf:
 # POSTGRES_HOST (read-write default database)
 # POSTGRES_RO_HOST (optional read-only database)
 # POSTGRES_PORT
 # POSTGRES_NAME
 # POSTGRES_USER
 # POSTGRES_PASSWORD
-for database_key, host_key in (("default", "HOST"),
-                               ("ro", "RO_HOST")):
-    host = django_zentral_settings.get(f'POSTGRES_{host_key}')
-    if database_key != "default" and not host:
-        continue
-    database = DATABASES.setdefault(database_key, DATABASES["default"].copy())
-    if host:
-        database["HOST"] = host
-    for key, default in (('PORT', None),
-                         ('NAME', 'zentral'),
-                         ('USER', 'zentral'),
-                         ('PASSWORD', None),):
-        val = django_zentral_settings.get(f'POSTGRES_{key}', default)
-        if val:
-            database[key] = val
+def build_databases(django_zentral_settings):
+    databases = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'ATOMIC_REQUESTS': True,
+            'CONN_MAX_AGE': 3600,
+            # idle persistent connections may be closed by the DB server or a connection pooler; verify before reuse
+            'CONN_HEALTH_CHECKS': True,
+            # cap connection setup so a stalled connect fails fast rather than hanging the request
+            'OPTIONS': {'connect_timeout': 10}
+        }
+    }
+    for database_key, host_key in (("default", "HOST"),
+                                   ("ro", "RO_HOST")):
+        host = django_zentral_settings.get(f'POSTGRES_{host_key}')
+        if database_key != "default" and not host:
+            continue
+        database = databases.setdefault(database_key, databases["default"].copy())
+        if database_key == "ro":
+            # The requests do not read from the read-only database. A transaction for each request on it would
+            # make each request check its connection to the read replica, and wait while the replica is unavailable.
+            database["ATOMIC_REQUESTS"] = False
+        if host:
+            database["HOST"] = host
+        for key, default in (('PORT', None),
+                             ('NAME', 'zentral'),
+                             ('USER', 'zentral'),
+                             ('PASSWORD', None),):
+            val = django_zentral_settings.get(f'POSTGRES_{key}', default)
+            if val:
+                database[key] = val
+    return databases
+
+
+DATABASES = build_databases(django_zentral_settings)
 
 # Django >= 3.2 have uses BigAutoField
 DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
