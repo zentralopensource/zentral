@@ -140,7 +140,7 @@ def post_verification_device_event(request, user, action, verification_device=No
     elif action == "delete":
         event_class = DeleteVerificationDeviceEvent
     else:
-        raise ValueError("Unknown verification device action: {action}")
+        raise ValueError(f"Unknown verification device action: {action}")
     if verification_device is None:
         payload = {}
     else:
