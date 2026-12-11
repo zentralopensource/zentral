@@ -1,6 +1,6 @@
 ---
 title: ZQL grammar
-weight: 307
+weight: 315
 ---
 
 ZQL is the Zentral query language for events. A query is a source, then stages separated by `|`:
@@ -21,9 +21,9 @@ The grammar is the file `zentral/core/zql/grammar.lark`. It is a [Lark](https://
 ## Read the grammar
 
 - A rule name starts with a lowercase letter. A terminal name (a token) is in uppercase.
-- A quoted string, for example `"where"`, is a keyword or a punctuation mark.
+- A quoted string in a rule, for example `"|"`, is a punctuation mark.
+- A keyword is a terminal, for example `_WHERE`. A terminal with a leading underscore is not in the parse tree.
 - `?rule` removes the rule from the parse tree when it has one child. `-> name` gives a name to the tree node of an alternative.
-- `!rule` keeps the keywords of the rule in the parse tree.
 - `x*` is zero or more `x`, `x+` is one or more, and `x?` is optional.
 
 ## Precedence
@@ -39,22 +39,24 @@ From the tightest to the loosest. Each level is left-associative, and parenthese
 | 5 | `and` |
 | 6 | `or` |
 
-A comparison does not chain: `a < b < c` is a syntax error. The right side of `+` and `-` is a duration literal. The only arithmetic is a datetime plus or minus a duration.
+A comparison does not chain: `a < b < c` is a syntax error.
+
+The only arithmetic is a datetime plus or minus a duration. The right side of `+` and `-` is a duration literal. The left side is a function call, a path or an expression in parentheses. A literal is not a datetime, so `"2026-12-01" + 1d` and `7d + 1d` are syntax errors.
 
 ## Lexical rules
 
 - **Comments** start with `//` and stop at the end of the line.
 - **Strings** are in double quotes. The escapes are the JSON escapes: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`. Another escape is an error. A control character, a newline included, is an error in a string: write it with an escape.
-- **Numbers** are an integer or a decimal, with an optional leading `-`. There is no exponent.
+- **Numbers** are an integer or a decimal, with an optional leading `-`. There is no exponent and no leading zero: `007` is an error.
 - **Durations** are an integer and a unit: `s`, `m` (minutes), `h`, `d` or `w`. For example `7d`.
 - **Booleans** are `true` and `false`. There is no `null` literal: use `is null`, `is not null` or `isPresent(x)`.
 - **Lists** are one or more literals in parentheses, with no trailing comma. A list is the right side of `in`, `has any` and `has all` only.
-- **Paths** select keys with dots and array elements with brackets. `machine.tags[0].name` selects element 0, `machine.tags[].name` selects every element, and `machine.tags.0` selects a key named `0`.
-- **Backticks** quote a key that is not an identifier, for example ``machine.`workspace-one`.name``. A backtick key cannot contain a dot: a dot is always a separator.
-- **Keywords** are lowercase, and the language is case-sensitive.
+- **Paths** select keys with dots and array elements with brackets. `machine.tags[0].name` selects element 0, `machine.tags[].name` selects every element, and `machine.tags.0` selects a key named `0`. After a dot, digits are a key as you write them: `machine.tags.007` selects the key `007`.
+- **Backticks** quote a key that is not an identifier, for example ``machine.`workspace-one`.name``. A backtick key cannot contain a dot: a dot is always a separator. It cannot contain a control character.
+- **Keywords** are lowercase, and the language is case-sensitive. A keyword stops at the end of the word: `wherea` and `limit10` are errors.
 - A keyword is a keyword only where the grammar accepts one. `stats count() by by` groups on a field named `by`, and `where by == "x"` filters on it.
 - At the start of an expression, and in an alias, `not`, `true`, `false`, `null` and `linked` are not names. After a dot, every word is a name: `payload.true` selects the key `true`. At the start of a path, use backticks: `` `true` ``.
-- An entity type, for example `Santa::Configuration`, is only the first argument of `linked()`.
+- An entity type, for example `Santa::Configuration`, is only the first argument of `linked()`. The other arguments are strings and integers.
 
 ## The grammar
 
@@ -79,25 +81,25 @@ source: NAME
       | fields
       | paths
 
-where: "where" expr
+where: _WHERE expr
 
-stats: "stats" aggregation ("," aggregation)* group_by?
+stats: _STATS aggregation ("," aggregation)* group_by?
 aggregation: call alias?
 
-paths: "paths" group_by?
+paths: _PATHS group_by?
 
-group_by: "by" group_key ("," group_key)*
+group_by: _BY group_key ("," group_key)*
 group_key: expr alias?
 
-alias: "as" IDENTIFIER
+alias: _AS IDENTIFIER
 
-sort: "sort" sort_key ("," sort_key)*
+sort: _SORT sort_key ("," sort_key)*
 sort_key: expr sort_order?
-!sort_order: "asc" | "desc"
+sort_order: ASC | DESC
 
-limit: "limit" INT
+limit: _LIMIT INT
 
-fields: "fields" key ("," key)*
+fields: _FIELDS key ("," key)*
 
 // Precedence, loosest first. Each level is left-associative.
 // A comparison does not chain: "a < b < c" is a syntax error.
@@ -105,45 +107,46 @@ fields: "fields" key ("," key)*
 ?expr: or_expr
 
 ?or_expr: and_expr
-        | or_expr "or" and_expr -> or_
+        | or_expr _OR and_expr -> or_
 
 ?and_expr: not_expr
-         | and_expr "and" not_expr -> and_
+         | and_expr _AND not_expr -> and_
 
 ?not_expr: comparison
-         | "not" not_expr -> not_
+         | _NOT not_expr -> not_
 
 ?comparison: membership
            | membership COMPARISON_OPERATOR membership -> compare
 
 ?membership: arithmetic
-           | membership "in" list -> in_
-           | membership "has" "any" list -> has_any
-           | membership "has" "all" list -> has_all
-           | membership "contains" arithmetic -> contains
-           | membership "startswith" arithmetic -> startswith
-           | membership "endswith" arithmetic -> endswith
-           | membership "is" "null" -> is_null
-           | membership "is" "not" "null" -> is_not_null
+           | membership _IN list -> in_
+           | membership _HAS _ANY list -> has_any
+           | membership _HAS _ALL list -> has_all
+           | membership _CONTAINS arithmetic -> contains
+           | membership _STARTSWITH arithmetic -> startswith
+           | membership _ENDSWITH arithmetic -> endswith
+           | membership _IS _NULL -> is_null
+           | membership _IS _NOT _NULL -> is_not_null
+
+?arithmetic: literal
+           | linked
+           | datetime
 
 // The only arithmetic: a datetime plus or minus a duration.
-?arithmetic: atom
-           | arithmetic ARITHMETIC_OPERATOR DURATION -> datetime_arithmetic
-
-?atom: literal
-     | call
-     | linked
-     | path
-     | "(" expr ")"
+// A literal is not a datetime, so "7d + 1d" and a string plus a duration are syntax errors.
+?datetime: call
+         | path
+         | "(" expr ")"
+         | datetime ARITHMETIC_OPERATOR DURATION -> datetime_arithmetic
 
 call: IDENTIFIER "(" (expr ("," expr)*)? ")"
 
 // An entity type appears in this production only.
-linked: "linked" "(" (ENTITY_TYPE | STRING) ("," linked_value)+ ")"
-?linked_value: STRING | NUMBER
+linked: _LINKED "(" (ENTITY_TYPE | STRING) ("," linked_value)+ ")"
+?linked_value: STRING | INT
 
 path: (IDENTIFIER | QUOTED_KEY) segment*
-segment: "." (key | INT) -> member
+segment: "." (key | DIGITS) -> member
         | "[" INT "]" -> index
         | "[" "]" -> flatten
 ?key: NAME | QUOTED_KEY
@@ -152,10 +155,39 @@ list: "(" list_item ("," list_item)* ")"
 ?list_item: STRING | NUMBER | DURATION | boolean
 
 ?literal: STRING | NUMBER | DURATION | boolean
-!boolean: "true" | "false"
+boolean: TRUE | FALSE
 
 COMPARISON_OPERATOR: "==" | "!=" | "<=" | ">=" | "<" | ">"
 ARITHMETIC_OPERATOR: "+" | "-"
+
+// A keyword stops at the end of the word: "wherea" is not "where a", and "limit10" is not "limit 10".
+// A terminal with a leading underscore is not in the parse tree.
+_WORD_END: /(?![A-Za-z0-9_])/
+_WHERE: "where" _WORD_END
+_STATS: "stats" _WORD_END
+_PATHS: "paths" _WORD_END
+_BY: "by" _WORD_END
+_AS: "as" _WORD_END
+_SORT: "sort" _WORD_END
+ASC: "asc" _WORD_END
+DESC: "desc" _WORD_END
+_LIMIT: "limit" _WORD_END
+_FIELDS: "fields" _WORD_END
+_OR: "or" _WORD_END
+_AND: "and" _WORD_END
+_NOT: "not" _WORD_END
+_IN: "in" _WORD_END
+_HAS: "has" _WORD_END
+_ANY: "any" _WORD_END
+_ALL: "all" _WORD_END
+_CONTAINS: "contains" _WORD_END
+_STARTSWITH: "startswith" _WORD_END
+_ENDSWITH: "endswith" _WORD_END
+_IS: "is" _WORD_END
+_NULL: "null" _WORD_END
+_LINKED: "linked" _WORD_END
+TRUE: "true" _WORD_END
+FALSE: "false" _WORD_END
 
 NAME: /[A-Za-z_][A-Za-z0-9_]*/
 // A name at the start of an expression, and an alias, which a later stage reads as a path.
@@ -164,11 +196,15 @@ NAME: /[A-Za-z_][A-Za-z0-9_]*/
 // "null" is not a name there either, so "x == null" is a syntax error and not a path that matches nothing.
 IDENTIFIER: /(?!(not|true|false|null|linked)(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/
 ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
-// A key that is not an identifier: a space, a hyphen. Never a dot, which is always a separator.
-QUOTED_KEY: /`[^`.\n]+`/
-INT: /[0-9]+/
-NUMBER: /-?[0-9]+(\.[0-9]+)?(?![A-Za-z0-9_.])/
-DURATION: /[0-9]+[smhdw](?![A-Za-z0-9_])/
+// A key that is not an identifier: a space, a hyphen. Never a dot, which is always a separator,
+// and never a control character.
+QUOTED_KEY: /`[^`.\x00-\x1f]+`/
+// A key made of digits, after a dot: "tags.007" is the key "007".
+DIGITS: /[0-9]+/
+// No leading zero in a number, as in JSON: "007" is not 7.
+INT: /0|[1-9][0-9]*/
+NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/
+DURATION: /(0|[1-9][0-9]*)[smhdw](?![A-Za-z0-9_])/
 // The JSON escapes. A control character, a newline included, is written with an escape.
 STRING: /"([^"\\\x00-\x1f]|\\(["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"/
 

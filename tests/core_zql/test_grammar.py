@@ -129,6 +129,15 @@ ACCEPTED_QUERIES = (
     'events | sort created_at asc, type',
     'events | fields `odd key`',
     'events | where x == 1 // a comment\n// another comment\n| limit 1',
+    # a name can start with a keyword
+    'events | where notes == 1 and trueish == 2 and nullable == 3 and linked_at == 4 and android == 5',
+    'events | stats count() as notified by inbox, ascent | sort descent desc',
+    # after a dot, digits are a key, with or without a leading zero
+    'events | where machine.tags.007 == "build"',
+    # zero, and a decimal that starts with a zero
+    'events | where payload.count == 0 and payload.ratio == -0.5 and payload.total == 10',
+    # an expression in parentheses takes the arithmetic
+    'events | where (created_at) + 1d > now()',
 )
 
 
@@ -147,14 +156,24 @@ REJECTED_QUERIES = (
     # the only arithmetic is a datetime plus or minus a duration
     'events | where payload.count + 1 > 2',
     'events | where created_at > now() - 7d - created_at',
+    # a literal is not a datetime
+    'events | where created_at > 7d - 1d',
+    'events | where created_at > "2026-12-01" + 1d',
+    'events | where payload.count == 1 + 1d',
+    'events | where payload.enabled == true + 1d',
     # durations: an integer and one of s m h d w
     'events | where created_at > now() - 1mo',
     'events | where created_at > now() - 1.5d',
     'events | where created_at > now() - 7days',
     'events | where created_at > now() - 7 d',
-    # numbers: no exponent, no leading dot
+    # numbers: no exponent, no leading dot, no leading zero
     'events | where payload.count > 1e3',
     'events | where payload.ratio > .5',
+    'events | where payload.code == 007',
+    'events | where payload.ratio > 00.5',
+    'events | where created_at > now() - 07d',
+    'events | where machine.tags[01].name == "x"',
+    'events | limit 007',
     # strings: double quotes, the JSON escapes only, no control character
     "events | where type == 'santa_event'",
     'events | where type == "santa_event',
@@ -175,16 +194,33 @@ REJECTED_QUERIES = (
     'events | where machine..tags == "x"',
     'events | where machine.tags. == "x"',
     'events | where `` == "x"',
+    'events | where payload.`a\tb` == "x"',
     # the entity type is in linked() only
     'events | where linked(santa_configuration, 18)',
     'events | where linked(Santa::Configuration)',
     'events | where linked(Santa::Configuration, payload.id)',
+    'events | where linked(Santa::Configuration, -1)',
+    'events | where linked(Santa::Configuration, 1.5)',
     'events | where type == Santa::Configuration',
     'events | where linked == 1',
     'events | where not == 1',
     # verbs, operators and functions are case-sensitive keywords
     'events | Where type == "santa_event"',
     'events | where a == 1 AND b == 2',
+    # a keyword stops at the end of the word
+    'events | wherea == 1',
+    'events | where a == b andc == d',
+    'events | where a orb',
+    'events | where a containsb',
+    'events | where a hasany ("x")',
+    'events | where payload.decision isnull',
+    'events | where a == trueand b',
+    'events | stats count() asn',
+    'events | stats count() byday',
+    'events | sort n descx',
+    'events | limit10',
+    'events | fieldsa',
+    'events | pathsby type',
     # incomplete queries
     '',
     '| where type == "santa_event"',
@@ -241,22 +277,16 @@ class ZQLGrammarTestCase(SimpleTestCase):
         self.assertEqual(where.data, "where")
         return to_sexp(where.children[0])
 
-    # accept
-
     def test_accepted_queries(self):
         for query in ACCEPTED_QUERIES:
             with self.subTest(query=query):
                 self.assertEqual(self.parser.parse(query).data, "start")
-
-    # reject
 
     def test_rejected_queries(self):
         for query in REJECTED_QUERIES:
             with self.subTest(query=query):
                 with self.assertRaises(LarkError):
                     self.parser.parse(query)
-
-    # shape
 
     def test_and_binds_tighter_than_or(self):
         self.assertEqual(
@@ -464,8 +494,6 @@ class ZQLGrammarTestCase(SimpleTestCase):
              ("compare", ("path", "stats", ("member", "limit")), "==", "1"))
         )
 
-    # ambiguity
-
     def test_no_ambiguity(self):
         # LALR resolves a shift/reduce conflict silently, Earley reports each ambiguity as an _ambig node
         earley_parser = load_grammar(parser="earley", ambiguity="explicit")
@@ -473,3 +501,13 @@ class ZQLGrammarTestCase(SimpleTestCase):
             with self.subTest(query=query):
                 tree = earley_parser.parse(query)
                 self.assertEqual(list(tree.find_data("_ambig")), [])
+                # Earley has no contextual lexer, so it reads a keyword where LALR reads a name
+                # if the two can match the same text
+                self.assertEqual(tree, self.parser.parse(query))
+
+    def test_earley_rejects_the_same_queries(self):
+        earley_parser = load_grammar(parser="earley", ambiguity="explicit")
+        for query in REJECTED_QUERIES:
+            with self.subTest(query=query):
+                with self.assertRaises(LarkError):
+                    earley_parser.parse(query)
