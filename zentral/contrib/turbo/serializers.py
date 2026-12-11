@@ -278,7 +278,7 @@ class RecurringJobSerializer(JobScopeSerializerMixin, serializers.ModelSerialize
         job = data["job"]
         if ScheduleMode.RECURRING not in Job.allowed_schedule_modes(job.kind):
             raise serializers.ValidationError(
-                {"job": f"A {job.get_kind_display().lower()} job cannot be scheduled to run repeatedly"})
+                {"job": f"{job.get_kind_display()} jobs cannot be scheduled to run repeatedly"})
         return data
 
 

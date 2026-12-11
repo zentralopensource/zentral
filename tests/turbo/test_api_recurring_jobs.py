@@ -6,6 +6,7 @@ from django.urls import reverse
 from django.utils.crypto import get_random_string
 from accounts.models import Policy
 from zentral.contrib.inventory.models import Tag
+from zentral.contrib.turbo.command_backends import CommandBackend
 from zentral.contrib.turbo.models import RecurringJob
 from .utils import (VIEW_RECURRING_JOB_ACTION, TurboAPITestCase, forbid_job_kind_policy, force_command,
                     force_configuration, force_mscp_check, force_recurring_job, force_script,
@@ -32,15 +33,18 @@ class TurboRecurringJobAPITestCase(TurboAPITestCase):
         # A command kind accepts the one-time mode only, because a repeated collection is not a
         # job. The console removes it from the choices. The API must give the error.
         configuration = force_configuration()
-        command = force_command()
         self.set_policy(turbo_policy(self.group))
-        response = self.post(reverse("turbo_api:recurring_jobs"),
-                             {"configuration": str(configuration.pk), "job": str(command.job.pk),
-                              "interval": 3600})
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(),
-                         {"job": ["A sysdiagnose job cannot be scheduled to run repeatedly"]})
-        self.assertFalse(RecurringJob.objects.filter(job=command.job).exists())
+        for backend, label in ((CommandBackend.SYSDIAGNOSE, "Sysdiagnose"),
+                               (CommandBackend.FILE_EXPORT, "File export")):
+            with self.subTest(backend=backend):
+                command = force_command(backend=backend)
+                response = self.post(reverse("turbo_api:recurring_jobs"),
+                                     {"configuration": str(configuration.pk), "job": str(command.job.pk),
+                                      "interval": 3600})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(),
+                                 {"job": [f"{label} jobs cannot be scheduled to run repeatedly"]})
+                self.assertFalse(RecurringJob.objects.filter(job=command.job).exists())
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_create_recurring_job(self, post_event):
