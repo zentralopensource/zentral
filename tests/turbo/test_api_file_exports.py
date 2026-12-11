@@ -123,7 +123,8 @@ class TurboFileExportAPITestCase(TurboAPITestCase):
         self.set_permissions("turbo.change_fileexport")
         with self.captureOnCommitCallbacks(execute=True):
             response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)),
-                                {"name": file_export.name, "patterns": ["/tmp/b.log"], "max_size": 1024})
+                                {"name": file_export.name, "description": "", "patterns": ["/tmp/b.log"],
+                                 "max_size": 1024})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], 2)
         file_export.refresh_from_db()
@@ -133,22 +134,21 @@ class TurboFileExportAPITestCase(TurboAPITestCase):
         self.assertEqual(event.payload["object"]["new_value"]["patterns"], ["/tmp/b.log"])
         self.assertEqual(event.payload["object"]["new_value"]["version"], 2)
 
-    def test_update_file_export_default_max_size(self):
-        # an update replaces every option, so an absent max_size is the default again
+    def test_update_file_export_requires_max_size(self):
         file_export = self._force_file_export()
         self.set_permissions("turbo.change_fileexport")
         response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)),
-                            {"name": file_export.name, "patterns": ["/tmp/a.log"]})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["max_size"], DEFAULT_MAX_SIZE)
-        self.assertEqual(response.json()["version"], 2)
+                            {"name": file_export.name, "description": "", "patterns": ["/tmp/a.log"]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"max_size": ["This field is required."]})
 
     def test_update_file_export_name_only_keeps_the_version(self):
         # a new name does not change the work of the agent, so it must not start a new run
         file_export = self._force_file_export()
         self.set_permissions("turbo.change_fileexport")
         response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)),
-                            {"name": get_random_string(12), "patterns": ["/tmp/a.log"], "max_size": 1024})
+                            {"name": get_random_string(12), "description": "Support", "patterns": ["/tmp/a.log"],
+                             "max_size": 1024})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], 1)
 
@@ -157,7 +157,8 @@ class TurboFileExportAPITestCase(TurboAPITestCase):
         self.set_permissions("turbo.change_fileexport")
         response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)), {"name": file_export.name})
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(), {"patterns": ["This field is required."]})
+        self.assertEqual(response.json(), {field: ["This field is required."]
+                                           for field in ("description", "patterns", "max_size")})
 
     # delete
 

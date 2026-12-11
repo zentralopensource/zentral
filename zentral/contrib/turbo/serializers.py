@@ -216,6 +216,14 @@ class FileExportSerializer(CommandKindSerializer):
         model = FileExport
 
 
+class SysdiagnoseUpdateSerializer(FullUpdateSerializerMixin, SysdiagnoseSerializer):
+    pass
+
+
+class FileExportUpdateSerializer(FullUpdateSerializerMixin, FileExportSerializer):
+    pass
+
+
 class JobScopeResourceSerializer(serializers.Serializer):
     """Reads the configuration of a create body, and nothing else.
 

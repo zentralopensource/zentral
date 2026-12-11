@@ -150,9 +150,17 @@ class TurboSysdiagnoseAPITestCase(TurboAPITestCase):
         sysdiagnose = force_command()
         other = force_command()
         self.set_permissions("turbo.change_sysdiagnose")
-        response = self.put(reverse("turbo_api:sysdiagnose", args=(sysdiagnose.pk,)), {"name": other.name})
+        response = self.put(reverse("turbo_api:sysdiagnose", args=(sysdiagnose.pk,)),
+                            {"name": other.name, "description": ""})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"name": ["sysdiagnose with this name already exists."]})
+
+    def test_update_sysdiagnose_requires_the_description(self):
+        sysdiagnose = force_command()
+        self.set_permissions("turbo.change_sysdiagnose")
+        response = self.put(reverse("turbo_api:sysdiagnose", args=(sysdiagnose.pk,)), {"name": sysdiagnose.name})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"description": ["This field is required."]})
 
     # delete
 

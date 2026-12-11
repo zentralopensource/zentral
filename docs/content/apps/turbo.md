@@ -1512,7 +1512,7 @@ curl \
 * PBAC action: `Turbo::Action::"updateSysdiagnose"`
 * `<uuid:pk>`: the primary key of the sysdiagnose
 
-An update changes the name or the description. It does not change `version`.
+An update changes the name or the description. It does not change `version`. Send both: an attribute that is not in the body is a `400`.
 
 Example:
 
@@ -1643,7 +1643,7 @@ curl \
 * PBAC action: `Turbo::Action::"updateFileExport"`
 * `<uuid:pk>`: the primary key of the file export
 
-An update replaces all the options. A `max_size` that is not in the request is the default value again.
+An update replaces all the options. Send every attribute: an attribute that is not in the body is a `400`.
 
 A change to the options bumps `version`. A machine that has not reported a result yet gets the new options. A machine that has reported does not run the file export again: create a new one-time job. A change to the name or to the description only does not bump `version`.
 

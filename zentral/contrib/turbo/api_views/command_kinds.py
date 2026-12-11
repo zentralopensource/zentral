@@ -3,7 +3,8 @@ from rest_framework.exceptions import ValidationError
 from zentral.utils.drf import (ListCreateAPIViewWithAudit, MaxLimitOffsetPagination,
                                RetrieveUpdateDestroyAPIViewWithAudit)
 from ..models import FileExport, Sysdiagnose
-from ..serializers import FileExportSerializer, SysdiagnoseSerializer
+from ..serializers import (FileExportSerializer, FileExportUpdateSerializer, SysdiagnoseSerializer,
+                           SysdiagnoseUpdateSerializer)
 from .base import ScheduledInFilterSet
 
 
@@ -30,7 +31,7 @@ class SysdiagnoseList(BaseCommandKindList):
 
 class SysdiagnoseDetail(BaseCommandKindDetail):
     queryset = Sysdiagnose.objects.select_related("job").all()
-    serializer_class = SysdiagnoseSerializer
+    serializer_class = SysdiagnoseUpdateSerializer
 
 
 class FileExportList(BaseCommandKindList):
@@ -40,4 +41,4 @@ class FileExportList(BaseCommandKindList):
 
 class FileExportDetail(BaseCommandKindDetail):
     queryset = FileExport.objects.select_related("job").all()
-    serializer_class = FileExportSerializer
+    serializer_class = FileExportUpdateSerializer
