@@ -1,12 +1,12 @@
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.views.generic import DetailView
-from ..forms import FileExportSearchForm, SysdiagnoseSearchForm
-from ..models import FileExport, Sysdiagnose
+from ..forms import FileExportSearchForm, OSLogSearchForm, SysdiagnoseSearchForm
+from ..models import FileExport, OSLog, Sysdiagnose
 from .base import JobDetailMixin, JobListView
 
 
-# Read-only in the console for now. An operator defines a sysdiagnose or a file export through
-# the API.
+# Read-only in the console for now. An operator defines a sysdiagnose, a file export or an OS log
+# through the API.
 
 
 class CommandKindDetailMixin(JobDetailMixin):
@@ -41,3 +41,16 @@ class FileExportView(PermissionRequiredMixin, CommandKindDetailMixin, DetailView
 
     def get_queryset(self):
         return FileExport.objects.select_related("job")
+
+
+class OSLogListView(JobListView):
+    permission_required = "turbo.view_oslog"
+    model = OSLog
+    search_form_class = OSLogSearchForm
+
+
+class OSLogView(PermissionRequiredMixin, CommandKindDetailMixin, DetailView):
+    permission_required = "turbo.view_oslog"
+
+    def get_queryset(self):
+        return OSLog.objects.select_related("job")

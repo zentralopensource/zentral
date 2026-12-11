@@ -8,9 +8,10 @@ from zentral.contrib.inventory.serializers import (EnrolledMachinesCountSerializ
 from zentral.utils.drf import FullUpdateSerializerMixin
 
 from .command_backends import get_command_backend_class
+from .command_backends.os_log import validate_os_log_kwargs
 from .compliance_checks import sync_mscp_check_compliance_check, sync_script_compliance_check
 from .models import (Configuration, Enrollment, FileExport, Job, JobUpload, MSCPCheck, OneTimeJob,
-                     OneTimeJobMachine, RecurringJob, RecurringJobMachine, ScheduleMode, Script, Sysdiagnose,
+                     OneTimeJobMachine, OSLog, RecurringJob, RecurringJobMachine, ScheduleMode, Script, Sysdiagnose,
                      UploadStatus)
 
 
@@ -216,11 +217,25 @@ class FileExportSerializer(CommandKindSerializer):
         model = FileExport
 
 
+class OSLogSerializer(CommandKindSerializer):
+    class Meta(CommandKindSerializer.Meta):
+        model = OSLog
+
+    def validate(self, data):
+        # the fields of the kind are top-level, so the validate method of the kwargs serializer does not run
+        validate_os_log_kwargs(data.get("backend_kwargs", {}))
+        return data
+
+
 class SysdiagnoseUpdateSerializer(FullUpdateSerializerMixin, SysdiagnoseSerializer):
     pass
 
 
 class FileExportUpdateSerializer(FullUpdateSerializerMixin, FileExportSerializer):
+    pass
+
+
+class OSLogUpdateSerializer(FullUpdateSerializerMixin, OSLogSerializer):
     pass
 
 

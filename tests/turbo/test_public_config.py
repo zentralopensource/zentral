@@ -122,6 +122,20 @@ class TurboConfigPublicTestCase(TurboPublicTestCase):
         self.assertEqual(jobs[0]["payload"],
                          {"patterns": ["/var/log/install.log*"], "max_size": 2048})
 
+    def test_config_os_log_payload(self):
+        configuration = force_configuration()
+        _, _, token = force_enrolled_machine(configuration=configuration, meta_business_unit=self.mbu)
+        command = force_command(backend=CommandBackend.OS_LOG,
+                                backend_kwargs={"predicate": 'subsystem == "com.apple.TimeMachine"',
+                                                "start": None, "end": None, "last": "boot",
+                                                "level": "info", "max_size": 52428800})
+        force_one_time_job(configuration=configuration, job=command.job)
+        jobs = self._config(token).json()["jobs"]
+        self.assertEqual(jobs[0]["kind"], "os_log")
+        self.assertEqual(jobs[0]["payload"],
+                         {"predicate": 'subsystem == "com.apple.TimeMachine"', "last": "boot",
+                          "level": "info", "max_size": 52428800})
+
     def test_config_unknown_kind_skipped(self):
         # During a rolling upgrade an older instance reads a Job that a newer instance wrote.
         # It has no definition, so the endpoint skips the job. A dereference gives a 500 to

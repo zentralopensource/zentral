@@ -81,14 +81,15 @@ Enrolled machines are listed under *Turbo > Enrolled machines*, with the date th
 
 ## Jobs
 
-A **job** is what Turbo runs on a machine. There are four kinds:
+A **job** is what Turbo runs on a machine. There are five kinds:
 
  * a **script** – a zsh script, whose exit code is the outcome,
  * an **mSCP check** – an mSCP rule, whose check logic and baseline defaults are bundled in the agent,
  * a **sysdiagnose** – a `sysdiagnose` archive of the machine, uploaded to Zentral,
- * a **file export** – the files that match a list of path patterns, uploaded to Zentral.
+ * a **file export** – the files that match a list of path patterns, uploaded to Zentral,
+ * an **OS log** – an archive of the unified log of the machine, uploaded to Zentral.
 
-Creating a script, an mSCP check, a sysdiagnose or a file export only *defines* the job. It does not run anywhere until it is scheduled in a configuration, as a [recurring job](#recurring-jobs) or a [one-time job](#one-time-jobs). The same definition can be scheduled in several configurations.
+Creating a script, an mSCP check, a sysdiagnose, a file export or an OS log only *defines* the job. It does not run anywhere until it is scheduled in a configuration, as a [recurring job](#recurring-jobs) or a [one-time job](#one-time-jobs). The same definition can be scheduled in several configurations.
 
 ### Scripts
 
@@ -175,17 +176,44 @@ The agent matches the patterns with `fnmatch`, which macOS provides. The syntax 
 
 A file export run produces two files: a manifest, which lists what was matched, collected, skipped and unreadable, and an archive of the collected files. The manifest is a separate file so an operator can read what a run collected without downloading the archive. A run that matched nothing uploads the manifest and no archive.
 
-See [Collected files](#collected-files) for the rules that apply to a sysdiagnose and to a file export.
+See [Collected files](#collected-files) for the rules that apply to a file export.
+
+### OS logs
+
+An OS log writes the entries of the unified log of a machine with `log show --style ndjson`, and uploads the file as a zip archive. Each line of the file is one entry, as a JSON object.
+
+Create an OS log with the [API](#apiturboos_logs). The web console does not create OS logs yet. *Turbo > OS logs* lists them and shows their options.
+
+The agent gives the `log show` options to `log show` as they are, and `log show` applies its own rules when options overlap, for example `start` and `last`. See `log show --help` on a Mac.
+
+|Attribute|Description|
+|---|---|
+|`name`|A name. Two OS logs cannot have the same name.|
+|`description`|Optional.|
+|`predicate`|A predicate that selects the log entries, for example `process == "softwareupdated"` for the macOS update logs. At most 2048 characters. The agent gives it to `log show --predicate`. Zentral does not validate the syntax: the run of a bad predicate fails, and its result has the exit code of `log show`. The agent removes the control characters before it runs the tool.|
+|`start`|A date and time, for example `2026-07-31T14:00:00Z`. Zentral stores it in UTC, in whole seconds, and returns it without a time zone, like the other dates of the API: `2026-07-31T14:00:00`. The agent gets it with the UTC offset: `2026-07-31T14:00:00+00:00`. The agent gives it to `log show --start`. It must be less than 10 years ago, and less than 1 day in the future. Without a start, the file starts with the oldest entry of the log store.|
+|`end`|Optional. A date and time at least 10 seconds after `start`, in the same format and the same range. The agent gives it to `log show --end`. Without an end, the file ends at the time of the run.|
+|`last`|Optional. The `log show --last` value: a number with an optional `s`, `m`, `h` or `d` unit, for example `2h`, or `boot`. A number without a unit is a number of seconds. The duration is at least 10 seconds and at most 10 years. The agent gives it to `log show --last` as it is.|
+|`level`|`default`, `info` or `debug`. `default` by default. `info` adds the info entries (`log show --info`), and `debug` adds the info and the debug entries (`log show --info --debug`).|
+|`max_size`|The maximum **uncompressed** size of the file, in bytes. 1073741824 (1 GiB) by default, 1048576 (1 MiB) at least, and 2147483648 (2 GiB) at most. The agent stops `log show` before the next entry makes the file bigger, and marks the archive as `truncated`. The file compresses approximately 20 times, so 1 GiB gives a zip archive of approximately 50 MB. The upload limit of the deployment applies to the archive.|
+
+Set a `predicate`, a `start`, a `last`, or more than one: Zentral refuses an OS log of the full log store. `log show` writes the oldest entries first. Thus, when the file gets to `max_size`, the newest entries are not in it. To get the newest entries of a large log store, set a later `start`, a shorter `last`, or a narrower `predicate`.
+
+For example, the macOS update logs (`process == "softwareupdated"`) of one day are approximately 110 MB, and give a zip archive of approximately 8 MB. A machine that installs an update can log more.
+
+`log show` reads only the entries that macOS stored. macOS does not store most of the debug entries, so the file has almost none of them.
+
+See [Collected files](#collected-files) for the rules that apply to an OS log.
 
 ### Collected files
 
-A sysdiagnose and a file export collect files from a machine. Unlike a script or an mSCP check, they have no compliance role and produce no verdict.
+A sysdiagnose, a file export and an OS log collect files from a machine. Unlike a script or an mSCP check, they have no compliance role and produce no verdict.
 
-**A sysdiagnose and a file export run one time only.** They cannot be attached to a recurring job, because a repeated collection is not a job. Schedule them with a one-time job, or with the *Schedule one-time job* action on a machine page.
+**A sysdiagnose, a file export and an OS log run one time only.** They cannot be attached to a recurring job, because a repeated collection is not a job. Schedule them with a one-time job, or with the *Schedule one-time job* action on a machine page.
 
-A change to the options of a file export bumps its [version](#job-versions). A machine that has not reported a result yet gets the new options. A machine that has reported does not run it again: create a new one-time job. A new name or a new description does not bump the version.
+A change to the options of a file export or of an OS log bumps its [version](#job-versions). A machine that has not reported a result yet gets the new options. A machine that has reported does not run it again: create a new one-time job. A new name or a new description does not bump the version.
 
-A sysdiagnose or a file export cannot be deleted while it is scheduled in a configuration.
+A sysdiagnose, a file export or an OS log cannot be deleted while it is scheduled in a configuration.
 
 Collecting a `sysdiagnose` archive, and even more so collecting arbitrary files, reads user data. Use a [policy](../configuration/pbac.md) to say which kinds a role may schedule. See [Scheduling permissions](#scheduling-permissions).
 
@@ -225,7 +253,7 @@ forbid (
 
 The policy form refuses `context.job` on an action that takes the schedule, so one policy cannot name the create and the other actions.
 
-The kinds are `script`, `mscp_check`, `sysdiagnose` and `file_export`. Every kind is covered, so the same policy shape restricts a script. A file export runs one time only, so these policies name the one-time actions only. A script and an mSCP check can also run on a recurring job. To refuse one of them, add `createRecurringJob` to the first policy, and `updateRecurringJob` and `deleteRecurringJob` to the second. To hide the schedules of a kind too, add `viewOneTimeJob` to the second policy.
+The kinds are `script`, `mscp_check`, `sysdiagnose`, `file_export` and `os_log`. Every kind is covered, so the same policy shape restricts a script. A file export runs one time only, so these policies name the one-time actions only. A script and an mSCP check can also run on a recurring job. To refuse one of them, add `createRecurringJob` to the first policy, and `updateRecurringJob` and `deleteRecurringJob` to the second. To hide the schedules of a kind too, add `viewOneTimeJob` to the second policy.
 
 A grant can name the kind directly, and needs no companion `forbid`:
 
@@ -262,7 +290,7 @@ permit (
 
 The machines are not the resource. A schedule targets tags and serial numbers, and tag membership changes after the schedule is written, so there is no machine for a policy to name.
 
-`viewOneTimeJob` and `viewRecurringJob` decide which schedules a user sees. The lists, the configuration page and the job pages show only these schedules. The update and delete pages and endpoints need only the update or the delete action. The lists need no other permission: a user without a policy for these actions gets empty lists. Their menu entries show when a policy permits `Turbo::Action::"NOOP"`, the action that shows the Turbo module in the navigation. A policy for an action group of Turbo permits it. A policy scoped to a configuration does not, because the resource of this action is not a configuration. The *Configuration* filter of the lists needs `turbo.view_configuration`, because its choices are all the configurations. The *Scheduled in* filter of the script, mSCP check, sysdiagnose and file export lists needs it too. This filter, in the console and in the API, and the job counts of the Turbo overview, read only the schedules that the user can see. Zentral filters the schedules in the database when the policies use only the expressions that it filters for [the machines of a one-time job](#apiturboone_time_jobsuuidpkmachines), on the resource and its job. With another expression, for example `has` or `like`, Zentral decides for each schedule.
+`viewOneTimeJob` and `viewRecurringJob` decide which schedules a user sees. The lists, the configuration page and the job pages show only these schedules. The update and delete pages and endpoints need only the update or the delete action. The lists need no other permission: a user without a policy for these actions gets empty lists. Their menu entries show when a policy permits `Turbo::Action::"NOOP"`, the action that shows the Turbo module in the navigation. A policy for an action group of Turbo permits it. A policy scoped to a configuration does not, because the resource of this action is not a configuration. The *Configuration* filter of the lists needs `turbo.view_configuration`, because its choices are all the configurations. The *Scheduled in* filter of the script, mSCP check, sysdiagnose, file export and OS log lists needs it too. This filter, in the console and in the API, and the job counts of the Turbo overview, read only the schedules that the user can see. Zentral filters the schedules in the database when the policies use only the expressions that it filters for [the machines of a one-time job](#apiturboone_time_jobsuuidpkmachines), on the resource and its job. With another expression, for example `has` or `like`, Zentral decides for each schedule.
 
 The *Schedule one-time job* and *Schedule recurring job* pages of a configuration open when the create action could be permitted in this configuration. The machine page needs `turbo.view_enrolledmachine`: Zentral knows the configuration only after it resolves the serial number, so the scheduling action cannot be the first gate, and the response must not tell the user if a serial number is enrolled.
 
@@ -285,7 +313,7 @@ A one-time job runs a definition once per machine. Create one from the One-time 
 
 |Attribute|Description|
 |---|---|
-|`job`|The script, mSCP check, sysdiagnose or file export to run.|
+|`job`|The script, mSCP check, sysdiagnose, file export or OS log to run.|
 |`not_before`|Optional. Do not deliver the job before this date – use it to schedule a run in the future.|
 |`not_after`|Optional. Delivery window end. The job is not delivered anymore after this date, whether it ran or not.|
 
@@ -312,7 +340,7 @@ The configuration and the definition of a schedule are fixed when it is created.
 
 ### Job versions
 
-A definition carries a version, which Zentral bumps when the definition changes: for a script, when its `source` changes; for an mSCP check, when any of its attributes changes – they are all identity-bearing; for a file export, when its options change. A sysdiagnose has no options, so its version does not change.
+A definition carries a version, which Zentral bumps when the definition changes: for a script, when its `source` changes; for an mSCP check, when any of its attributes changes – they are all identity-bearing; for a file export or an OS log, when its options change. A sysdiagnose has no options, so its version does not change.
 
 The version is served to the agent with the job, and reported back with every result. It is how Zentral tells a run of the current definition from a run of a superseded one:
 
@@ -392,7 +420,7 @@ Zentral always attributes the snapshot to the authenticated machine: a serial nu
 
 ### Uploads
 
-Some jobs produce a file: a sysdiagnose archive, or a set of exported files. The file does not travel in the result. The agent asks Zentral for a destination, sends the file there, and reports what it did in the result.
+Some jobs produce a file: a sysdiagnose archive, a set of exported files, or an OS log archive. The file does not travel in the result. The agent asks Zentral for a destination, sends the file there, and reports what it did in the result.
 
 The agent asks for a destination just in time, once for each artifact of each run. Upload URLs are never in the config payload. That payload is a pure function of the definition and its version, it is cached, and it is served again to every machine in scope. A URL in it would be expired for the machines that need it, and a live write credential for the machines that do not. See [`/public/turbo/uploads/`](#publicturbouploads).
 
@@ -1676,6 +1704,140 @@ curl \
   https://$ZTL_FQDN/api/turbo/file_exports/f3a2b979-5704-448b-ac14-ab4a1e043b6a/
 ```
 
+### /api/turbo/os_logs/
+
+#### List all OS logs
+
+* method: GET
+* PBAC action: `Turbo::Action::"viewOSLog"`
+* Optional filter parameters:
+    * `name`: name of the OS log
+    * `configuration`: primary key of a Turbo configuration – the OS logs scheduled in it, as a one-time job that the caller can see. An unknown id gives an empty list.
+
+Example:
+
+```bash
+curl \
+  -H "Authorization: Token $ZTL_API_TOKEN" \
+  https://$ZTL_FQDN/api/turbo/os_logs/ \
+  |python3 -m json.tool
+```
+
+Response:
+
+```json
+{
+    "count": 1,
+    "next": null,
+    "previous": null,
+    "results": [
+        {
+            "id": "0b6c8f53-0bfb-4ad4-9d2f-6a1f3f1f8e51",
+            "name": "macOS update logs",
+            "description": "",
+            "predicate": "process == \"softwareupdated\"",
+            "start": "2026-07-31T14:00:00",
+            "end": null,
+            "last": null,
+            "level": "default",
+            "max_size": 1073741824,
+            "version": 1,
+            "job_id": "7e3f0f5c-5a3d-4a7b-9a55-2f4d1c0b9a10",
+            "created_at": "2026-12-08T09:12:44.120518",
+            "updated_at": "2026-12-08T09:12:44.120713"
+        }
+    ]
+}
+```
+
+`job_id` is the primary key of the job of the OS log. A one-time job schedules it. `version` and `job_id` are read-only. An option that is not set is `null`.
+
+#### Add an OS log
+
+* method: POST
+* Content-Type: application/json
+* PBAC action: `Turbo::Action::"createOSLog"`
+
+Set `predicate`, `start`, `last`, or more than one. `end`, `level` and `max_size` are optional. See [OS logs](#os-logs) for the rules.
+
+Example:
+
+os_log.json
+
+```json
+{
+  "name": "macOS update logs",
+  "predicate": "process == \"softwareupdated\"",
+  "start": "2026-07-31T14:00:00Z"
+}
+```
+
+```bash
+curl \
+  -H "Authorization: Token $ZTL_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @os_log.json \
+  https://$ZTL_FQDN/api/turbo/os_logs/ \
+  |python3 -m json.tool
+```
+
+### /api/turbo/os_logs/`<uuid:pk>`/
+
+#### Get an OS log
+
+* method: GET
+* PBAC action: `Turbo::Action::"viewOSLog"`
+* `<uuid:pk>`: the primary key of the OS log
+
+Example:
+
+```bash
+curl \
+  -H "Authorization: Token $ZTL_API_TOKEN" \
+  https://$ZTL_FQDN/api/turbo/os_logs/0b6c8f53-0bfb-4ad4-9d2f-6a1f3f1f8e51/ \
+  |python3 -m json.tool
+```
+
+#### Update an OS log
+
+* method: PUT
+* Content-Type: application/json
+* PBAC action: `Turbo::Action::"updateOSLog"`
+* `<uuid:pk>`: the primary key of the OS log
+
+An update replaces all the options. Send every attribute, with `null` for an option that is not set: an attribute that is not in the body is a `400`.
+
+A change to the options bumps `version`. A machine that has not reported a result yet gets the new options. A machine that has reported does not run the OS log again: create a new one-time job. A change to the name or to the description only does not bump `version`.
+
+Example:
+
+```bash
+curl \
+  -H "Authorization: Token $ZTL_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -X PUT \
+  -d @os_log.json \
+  https://$ZTL_FQDN/api/turbo/os_logs/0b6c8f53-0bfb-4ad4-9d2f-6a1f3f1f8e51/ \
+  |python3 -m json.tool
+```
+
+#### Delete an OS log
+
+* method: DELETE
+* PBAC action: `Turbo::Action::"deleteOSLog"`
+* `<uuid:pk>`: the primary key of the OS log
+
+An OS log that is scheduled in a configuration cannot be deleted.
+
+Example:
+
+```bash
+curl \
+  -H "Authorization: Token $ZTL_API_TOKEN" \
+  -X DELETE \
+  https://$ZTL_FQDN/api/turbo/os_logs/0b6c8f53-0bfb-4ad4-9d2f-6a1f3f1f8e51/
+```
+
 ### /api/turbo/recurring_jobs/
 
 Terraform resource: [`zentral_turbo_recurring_job`](https://registry.terraform.io/providers/zentralopensource/zentral/latest/docs/resources/turbo_recurring_job)
@@ -2366,7 +2528,7 @@ Each entry in `result.uploads` reports one artifact, and it is what closes that 
 |`artifact`|**Required.** The artifact name, the same one the agent asked a destination for.|
 |`key`|The object key the server minted, echoed back. Zentral compares it with what it minted, and does not accept the upload when the two differ.|
 |`size`, `sha256`|What the agent sent. Declarative – the same values were signed into the destination.|
-|`truncated`|`true` when the artifact is incomplete because the job hit a limit, for example the `max_size` of a `file_export`.|
+|`truncated`|`true` when the artifact is incomplete because the job hit a limit, for example the `max_size` of a `file_export` or an `os_log`.|
 |`error`|Present instead of `key` when the artifact did not go up. `error.reason` is one of `expired`, `http_status`, `network`, `too_large` or `mint_rejected`; `error.attempts` and `error.last_http_status` are informational. A reason this release does not know still closes the upload as failed – the artifact is not coming either way.|
 
 An entry that reports an artifact Zentral never minted a destination for is logged and ignored. It never fails the batch: the run happened, and its result is worth keeping.

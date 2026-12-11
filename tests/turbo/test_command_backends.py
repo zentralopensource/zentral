@@ -1,10 +1,15 @@
+from datetime import timedelta
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import serializers
 from zentral.contrib.turbo.command_backends import (CommandBackend, get_command_backend,
                                                     get_command_backend_class)
 from zentral.contrib.turbo.command_backends.base import BaseCommand
 from zentral.contrib.turbo.command_backends.file_export import (DEFAULT_MAX_SIZE, MAX_MAX_SIZE,
                                                                 MAX_PATTERNS, MIN_MAX_SIZE)
+from zentral.contrib.turbo.command_backends.os_log import (DEFAULT_MAX_SIZE as OS_LOG_DEFAULT_MAX_SIZE,
+                                                           MAX_MAX_SIZE as OS_LOG_MAX_MAX_SIZE,
+                                                           MAX_PREDICATE_LENGTH, MIN_MAX_SIZE as OS_LOG_MIN_MAX_SIZE)
 from zentral.contrib.turbo.models import Job, ScheduleMode
 from .utils import force_command
 
@@ -184,3 +189,181 @@ class TurboCommandBackendsTestCase(TestCase):
         with self.assertRaises(serializers.ValidationError) as cm:
             self._validate_file_export({"patterns": [f"/tmp/{i}" for i in range(MAX_PATTERNS + 1)]})
         self.assertIn("patterns", cm.exception.detail)
+
+    # os_log
+
+    def test_os_log_wire_payload(self):
+        command = force_command(backend=CommandBackend.OS_LOG,
+                                backend_kwargs={"predicate": 'process == "turbod"', "start": "2026-07-31T14:00:00",
+                                                "end": "2026-07-31T15:00:00", "last": "2h", "level": "debug",
+                                                "max_size": 52428800})
+        self.assertEqual(command.wire_payload(),
+                         {"predicate": 'process == "turbod"', "start": "2026-07-31T14:00:00+00:00",
+                          "end": "2026-07-31T15:00:00+00:00", "last": "2h", "level": "debug",
+                          "max_size": 52428800})
+
+    def test_os_log_wire_payload_skips_unset_options(self):
+        command = force_command(backend=CommandBackend.OS_LOG,
+                                backend_kwargs={"predicate": 'process == "turbod"', "start": None, "end": None,
+                                                "last": None, "level": "default", "max_size": 52428800})
+        self.assertEqual(command.wire_payload(),
+                         {"predicate": 'process == "turbod"', "level": "default", "max_size": 52428800})
+
+    def test_os_log_one_zip_artifact(self):
+        backend_class = get_command_backend_class(CommandBackend.OS_LOG)
+        (archive,) = backend_class.artifacts
+        self.assertEqual(archive.name, "archive")
+        self.assertEqual(archive.extension, ".zip")
+        self.assertEqual(archive.content_type, "application/zip")
+        self.assertFalse(archive.optional)
+        self.assertIsNone(backend_class.max_upload_size, "The upload limit of the deployment applies")
+
+    def _validate_os_log(self, kwargs):
+        serializer = get_command_backend_class(CommandBackend.OS_LOG).kwargs_serializer(data=kwargs)
+        serializer.is_valid(raise_exception=True)
+        return serializer.validated_data
+
+    def _date(self, **delta):
+        # naive UTC in whole seconds, the stored format
+        return (timezone.now().replace(microsecond=0) + timedelta(**delta)).isoformat()
+
+    def test_os_log_defaults(self):
+        self.assertEqual(self._validate_os_log({"predicate": 'process == "turbod"'}),
+                         {"predicate": 'process == "turbod"', "start": None, "end": None, "last": None,
+                          "level": "default", "max_size": OS_LOG_DEFAULT_MAX_SIZE})
+        self.assertEqual(OS_LOG_DEFAULT_MAX_SIZE, 1073741824)
+
+    def test_os_log_last(self):
+        for last in ("10", "10s", "10m", "2h", "1d", "3653d", "315576000", "boot"):
+            with self.subTest(last=last):
+                data = self._validate_os_log({"last": last})
+                self.assertEqual(data["last"], last)
+                self.assertIsNone(data["predicate"])
+
+    def test_os_log_last_invalid(self):
+        # log show refuses the first ones, and tolerates the others
+        for last in ("1.5h", "10M", "10S", "1h30m", "10w", "-1h", "h", "abc", "0", "0m",
+                     "010m", "+10m", "Boot", "BOOT", "1" * 5000):
+            with self.subTest(last=last):
+                with self.assertRaises(serializers.ValidationError) as cm:
+                    self._validate_os_log({"last": last})
+                self.assertEqual(cm.exception.detail,
+                                 {"last": ["Must be a number with an optional s, m, h or d unit, or boot"]})
+
+    def test_os_log_last_too_short(self):
+        for last in ("9", "9s"):
+            with self.subTest(last=last):
+                with self.assertRaises(serializers.ValidationError) as cm:
+                    self._validate_os_log({"last": last})
+                self.assertEqual(cm.exception.detail, {"last": ["Must be at least 10 seconds"]})
+
+    def test_os_log_last_too_long(self):
+        for last in ("3654d", "87700h", "315619201", "9999999999d"):
+            with self.subTest(last=last):
+                with self.assertRaises(serializers.ValidationError) as cm:
+                    self._validate_os_log({"last": last})
+                self.assertEqual(cm.exception.detail, {"last": ["Must be at most 10 years"]})
+
+    def test_os_log_no_predicate_and_no_start(self):
+        with self.assertRaises(serializers.ValidationError):
+            self._validate_os_log({"end": self._date(hours=-1)})
+
+    def test_os_log_start_stored_as_a_string(self):
+        start = self._date(days=-1)
+        data = self._validate_os_log({"start": f"{start}+00:00"})
+        self.assertEqual(data["start"], start)
+
+    def test_os_log_start_converted_to_utc(self):
+        start = timezone.now().replace(microsecond=0) - timedelta(days=1)
+        local = (start + timedelta(hours=2)).isoformat()
+        data = self._validate_os_log({"start": f"{local}+02:00"})
+        self.assertEqual(data["start"], start.isoformat())
+
+    def test_os_log_start_whole_seconds(self):
+        start = self._date(days=-1)
+        data = self._validate_os_log({"start": f"{start}.123456Z"})
+        self.assertEqual(data["start"], start)
+
+    def test_os_log_start_out_of_range(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"start": "0001-01-01T00:30:00+01:00"})
+        self.assertEqual(cm.exception.detail, {"start": ["Datetime value out of range."]})
+
+    def test_os_log_start_ten_years_ago(self):
+        start = self._date(days=-3652)
+        data = self._validate_os_log({"start": start})
+        self.assertEqual(data["start"], start)
+
+    def test_os_log_start_too_old(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"start": self._date(days=-3654)})
+        self.assertEqual(cm.exception.detail, {"start": ["Must be less than 10 years ago"]})
+
+    def test_os_log_start_too_far_in_the_future(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"start": self._date(days=1, hours=1)})
+        self.assertEqual(cm.exception.detail, {"start": ["Must be less than 1 day in the future"]})
+
+    def test_os_log_end_too_old(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"predicate": 'process == "turbod"', "end": self._date(days=-3654)})
+        self.assertEqual(cm.exception.detail, {"end": ["Must be less than 10 years ago"]})
+
+    def test_os_log_end_in_less_than_a_day(self):
+        end = self._date(hours=23)
+        data = self._validate_os_log({"start": self._date(hours=-1), "end": end})
+        self.assertEqual(data["end"], end)
+
+    def test_os_log_end_too_far_in_the_future(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"start": self._date(hours=-1), "end": self._date(days=1, hours=1)})
+        self.assertEqual(cm.exception.detail, {"end": ["Must be less than 1 day in the future"]})
+
+    def test_os_log_end_ten_seconds_after_start(self):
+        start = timezone.now().replace(microsecond=0) - timedelta(hours=1)
+        end = (start + timedelta(seconds=10)).isoformat()
+        start = start.isoformat()
+        data = self._validate_os_log({"start": start, "end": end})
+        self.assertEqual((data["start"], data["end"]), (start, end))
+
+    def test_os_log_end_less_than_ten_seconds_after_start(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            start = timezone.now().replace(microsecond=0) - timedelta(hours=1)
+            self._validate_os_log({"start": start.isoformat(), "end": (start + timedelta(seconds=9)).isoformat()})
+        self.assertEqual(cm.exception.detail, {"end": ["Must be at least 10 seconds after start"]})
+
+    def test_os_log_end_before_start(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"start": self._date(hours=-1), "end": self._date(hours=-2)})
+        self.assertEqual(cm.exception.detail, {"end": ["Must be at least 10 seconds after start"]})
+
+    def test_os_log_invalid_start(self):
+        with self.assertRaises(serializers.ValidationError):
+            self._validate_os_log({"start": "yesterday"})
+
+    def test_os_log_invalid_level(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"predicate": 'process == "turbod"', "level": "error"})
+        self.assertIn("level", cm.exception.detail)
+
+    def test_os_log_predicate_too_long(self):
+        with self.assertRaises(serializers.ValidationError):
+            self._validate_os_log({"predicate": "a" * (MAX_PREDICATE_LENGTH + 1)})
+
+    def test_os_log_max_size_bounds(self):
+        self.assertEqual((OS_LOG_MIN_MAX_SIZE, OS_LOG_MAX_MAX_SIZE), (2**20, 2 * 2**30))
+        for max_size in (OS_LOG_MIN_MAX_SIZE, OS_LOG_MAX_MAX_SIZE):
+            data = self._validate_os_log({"predicate": 'process == "turbod"', "max_size": max_size})
+            self.assertEqual(data["max_size"], max_size)
+
+    def test_os_log_max_size_too_small(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"predicate": 'process == "turbod"', "max_size": OS_LOG_MIN_MAX_SIZE - 1})
+        self.assertEqual(cm.exception.detail,
+                         {"max_size": ["Ensure this value is greater than or equal to 1048576."]})
+
+    def test_os_log_max_size_too_big(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_os_log({"predicate": 'process == "turbod"', "max_size": OS_LOG_MAX_MAX_SIZE + 1})
+        self.assertEqual(cm.exception.detail,
+                         {"max_size": ["Ensure this value is less than or equal to 2147483648."]})

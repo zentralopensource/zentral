@@ -6,4 +6,4 @@ class ZentralTurboAppConfig(ZentralAppConfig):
     default = True
     verbose_name = "Zentral Turbo contrib app"
     permission_models = ("configuration", "enrolledmachine", "enrollment", "fileexport", "mscpcheck",
-                         "onetimejob", "recurringjob", "script", "sysdiagnose")
+                         "onetimejob", "oslog", "recurringjob", "script", "sysdiagnose")

@@ -6,6 +6,7 @@ class CommandBackend(models.TextChoices):
     # and the wire convention has priority over the UPPER_SNAKE convention of stores and probes.
     SYSDIAGNOSE = "sysdiagnose", "Sysdiagnose"
     FILE_EXPORT = "file_export", "File export"
+    OS_LOG = "os_log", "OS log"
 
 
 def get_command_backend_class(backend):
@@ -22,6 +23,9 @@ def get_command_backend_class(backend):
     if backend == CommandBackend.FILE_EXPORT:
         from .file_export import FileExportBackend
         return FileExportBackend
+    if backend == CommandBackend.OS_LOG:
+        from .os_log import OSLogBackend
+        return OSLogBackend
     raise ValueError(f"Unknown command backend: {backend}")
 
 

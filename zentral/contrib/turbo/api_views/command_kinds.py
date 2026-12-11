@@ -2,9 +2,9 @@ from django_filters import rest_framework as filters
 from rest_framework.exceptions import ValidationError
 from zentral.utils.drf import (ListCreateAPIViewWithAudit, MaxLimitOffsetPagination,
                                RetrieveUpdateDestroyAPIViewWithAudit)
-from ..models import FileExport, Sysdiagnose
-from ..serializers import (FileExportSerializer, FileExportUpdateSerializer, SysdiagnoseSerializer,
-                           SysdiagnoseUpdateSerializer)
+from ..models import FileExport, OSLog, Sysdiagnose
+from ..serializers import (FileExportSerializer, FileExportUpdateSerializer, OSLogSerializer,
+                           OSLogUpdateSerializer, SysdiagnoseSerializer, SysdiagnoseUpdateSerializer)
 from .base import ScheduledInFilterSet
 
 
@@ -42,3 +42,13 @@ class FileExportList(BaseCommandKindList):
 class FileExportDetail(BaseCommandKindDetail):
     queryset = FileExport.objects.select_related("job").all()
     serializer_class = FileExportUpdateSerializer
+
+
+class OSLogList(BaseCommandKindList):
+    queryset = OSLog.objects.select_related("job").order_by("name")
+    serializer_class = OSLogSerializer
+
+
+class OSLogDetail(BaseCommandKindDetail):
+    queryset = OSLog.objects.select_related("job").all()
+    serializer_class = OSLogUpdateSerializer

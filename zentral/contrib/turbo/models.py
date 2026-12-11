@@ -174,7 +174,7 @@ class EnrolledMachine(models.Model):
 
 
 class Job(models.Model):
-    # One row for each Script / MSCPCheck / Sysdiagnose / FileExport, which point here with a O2O. kind and pk
+    # One row for each Script / MSCPCheck / Sysdiagnose / FileExport / OSLog, which point here with a O2O. kind and pk
     # are the wire identity of the definition. The scheduling row records the delivery to a
     # machine, not the Job.
     class Kind(models.TextChoices):
@@ -185,6 +185,7 @@ class Job(models.Model):
         # change for the agent, not a protocol change.
         SYSDIAGNOSE = CommandBackend.SYSDIAGNOSE.value, CommandBackend.SYSDIAGNOSE.label
         FILE_EXPORT = CommandBackend.FILE_EXPORT.value, CommandBackend.FILE_EXPORT.label
+        OS_LOG = CommandBackend.OS_LOG.value, CommandBackend.OS_LOG.label
 
     # Every definition relation of a Job. A caller that reads job.definition prefetches with
     # this tuple. With one tuple, no select_related site can miss a new kind.
@@ -535,8 +536,8 @@ class MSCPCheck(models.Model):
 
 
 class Command(BackendInstance):
-    # The table of the job kinds that are a verb with a small options dict: sysdiagnose and
-    # file_export. Script and MSCPCheck each need a table, because Postgres enforces their identity
+    # The table of the job kinds that are a verb with a small options dict: sysdiagnose,
+    # file_export and os_log. Script and MSCPCheck each need a table, because Postgres enforces their identity
     # with FKs, typed ODV columns and constraints. These kinds need none of these. Their variation is
     # agent behaviour and result handling, which are Python. So they share one table and a backend
     # registry, like stores.Store and probes.Action. If a kind later needs an FK or a constraint, add
@@ -665,7 +666,18 @@ class FileExport(Command):
         proxy = True
 
 
-COMMAND_KIND_MODELS = {model.command_backend: model for model in (Sysdiagnose, FileExport)}
+class OSLog(Command):
+    command_backend = CommandBackend.OS_LOG
+    linked_objects_key = "turbo_os_log"
+
+    objects = CommandKindManager()
+
+    class Meta:
+        proxy = True
+        verbose_name = "OS log"
+
+
+COMMAND_KIND_MODELS = {model.command_backend: model for model in (Sysdiagnose, FileExport, OSLog)}
 
 
 class JobScope(models.Model):

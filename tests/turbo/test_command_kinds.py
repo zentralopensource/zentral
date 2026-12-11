@@ -30,7 +30,7 @@ class TurboCommandKindsTestCase(TestCase):
     def test_an_unknown_backend_stays_a_command(self):
         # a row written by a newer release, during a rolling upgrade
         command = force_command()
-        Command.objects.filter(pk=command.pk).update(backend="os_log")
+        Command.objects.filter(pk=command.pk).update(backend="future_kind")
         self.assertIs(type(Command.objects.get(pk=command.pk)), Command)
 
     def test_a_row_loaded_without_its_backend_stays_a_command(self):
@@ -95,13 +95,13 @@ class TurboCommandKindsTestCase(TestCase):
     def test_permissions_for_each_kind(self):
         codenames = set(Permission.objects.filter(content_type__app_label="turbo")
                                           .values_list("codename", flat=True))
-        for model_name in ("sysdiagnose", "fileexport"):
+        for model_name in ("sysdiagnose", "fileexport", "oslog"):
             for operation in ("add", "change", "delete", "view"):
                 self.assertIn(f"{operation}_{model_name}", codenames)
         self.assertEqual([codename for codename in codenames if codename.endswith("_command")], [])
 
     def test_pbac_actions_for_each_kind(self):
-        for object_name in ("Sysdiagnose", "FileExport"):
+        for object_name in ("Sysdiagnose", "FileExport", "OSLog"):
             for operation in ("create", "update", "delete", "view"):
                 self.assertIn((f"{operation}{object_name}", "Turbo"), engine.actions)
         self.assertEqual([key for key in engine.actions if key[1] == "Turbo" and "Command" in key[0]], [])

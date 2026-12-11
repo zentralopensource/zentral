@@ -48,7 +48,7 @@ def force_mscp_check(rule_id=None, baseline="", odv_int=None, odv_string=None, o
 
 
 def force_command(backend=CommandBackend.SYSDIAGNOSE, name=None, backend_kwargs=None):
-    # a Sysdiagnose or a FileExport. Command.save() creates the Job, with kind == backend
+    # a Sysdiagnose, a FileExport or an OSLog. Command.save() creates the Job, with kind == backend
     if backend_kwargs is None:
         backend_kwargs = (
             {"patterns": ["/var/log/install.log*"], "max_size": 1048576}

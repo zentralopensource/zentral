@@ -8,7 +8,7 @@ from zentral.contrib.inventory.models import Tag
 from .compliance_checks import sync_mscp_check_compliance_check, sync_script_compliance_check
 from .pbac import CreateOneTimeJobRequest, CreateRecurringJobRequest, offerable_jobs, scheduled_in
 from .models import (Configuration, EnrolledMachine, Enrollment, FileExport, Job, MSCPCheck, OneTimeJob,
-                     RecurringJob, ScheduleMode, Script, Sysdiagnose)
+                     OSLog, RecurringJob, ScheduleMode, Script, Sysdiagnose)
 
 
 class ConfigurationForm(forms.ModelForm):
@@ -133,6 +133,10 @@ class SysdiagnoseSearchForm(CommandKindSearchForm):
 
 class FileExportSearchForm(CommandKindSearchForm):
     model = FileExport
+
+
+class OSLogSearchForm(CommandKindSearchForm):
+    model = OSLog
 
 
 class MSCPCheckForm(forms.ModelForm):

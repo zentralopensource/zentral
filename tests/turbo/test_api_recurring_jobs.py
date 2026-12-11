@@ -35,7 +35,8 @@ class TurboRecurringJobAPITestCase(TurboAPITestCase):
         configuration = force_configuration()
         self.set_policy(turbo_policy(self.group))
         for backend, label in ((CommandBackend.SYSDIAGNOSE, "Sysdiagnose"),
-                               (CommandBackend.FILE_EXPORT, "File export")):
+                               (CommandBackend.FILE_EXPORT, "File export"),
+                               (CommandBackend.OS_LOG, "OS log")):
             with self.subTest(backend=backend):
                 command = force_command(backend=backend)
                 response = self.post(reverse("turbo_api:recurring_jobs"),
