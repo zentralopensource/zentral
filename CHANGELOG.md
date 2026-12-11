@@ -29,6 +29,9 @@ Several Zentral deployments can share a Google Cloud project now. The `google_pu
 
 ⚠️ Do not add a `subscription_id_prefix` to an existing deployment. The workers would consume new, empty subscriptions, the events waiting in the old subscriptions would never be processed, and the old subscriptions would keep collecting the new events until they expire. To move a deployment to a prefix, stop the web servers and the Celery workers, which post events too (the DEP sync, for example), let the queue workers empty the old subscriptions, stop the queue workers, change the configuration, start the queue workers, then the web servers and the Celery workers, and delete the old subscriptions.
 
+The grammar of ZQL, the Zentral query language for events, is in `zentral/core/zql/grammar.lark`. It is a Lark grammar, and the development documentation publishes it with its precedence and lexical rules. No endpoint runs ZQL queries yet. `lark` is a direct dependency now, at the version that `cel-python` already installs.
+
+
 #### Documentation
 
 The documentation is published at https://www.zentral.com/docs/zentral/ now, and built with [Hugo](https://gohugo.io/) instead of mkdocs. The pages live in `docs/content/`, and the layouts in `docs/layouts/`. The website build mounts the two directories into its own site.
