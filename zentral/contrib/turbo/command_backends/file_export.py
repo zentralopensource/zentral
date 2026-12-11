@@ -15,6 +15,7 @@ logger = logging.getLogger("zentral.contrib.turbo.command_backends.file_export")
 MAX_PATTERNS = 32
 MAX_PATTERN_LENGTH = 1024
 DEFAULT_MAX_SIZE = 100 * 2**20
+MIN_MAX_SIZE = 2**20
 MAX_MAX_SIZE = 500 * 2**20
 # The limit applies to the uncompressed total, so the compressed limit is the same value.
 # Zentral refuses a mint above it in both cases.
@@ -52,7 +53,7 @@ class FileExportKwargsSerializer(serializers.Serializer):
     )
     # The UNCOMPRESSED total. stat gives the size of a file, so the agent decides on a file
     # before it writes anything.
-    max_size = serializers.IntegerField(min_value=1, max_value=MAX_MAX_SIZE, default=DEFAULT_MAX_SIZE)
+    max_size = serializers.IntegerField(min_value=MIN_MAX_SIZE, max_value=MAX_MAX_SIZE, default=DEFAULT_MAX_SIZE)
 
 
 class FileExportBackend(BaseCommand):

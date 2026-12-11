@@ -10,7 +10,7 @@ from .utils import TurboAPITestCase, force_command, force_one_time_job
 class TurboFileExportAPITestCase(TurboAPITestCase):
     maxDiff = None
 
-    def _force_file_export(self, patterns=None, max_size=1024):
+    def _force_file_export(self, patterns=None, max_size=1048576):
         return force_command(backend=CommandBackend.FILE_EXPORT,
                              backend_kwargs={"patterns": patterns or ["/tmp/a.log"], "max_size": max_size})
 
@@ -124,11 +124,11 @@ class TurboFileExportAPITestCase(TurboAPITestCase):
         with self.captureOnCommitCallbacks(execute=True):
             response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)),
                                 {"name": file_export.name, "description": "", "patterns": ["/tmp/b.log"],
-                                 "max_size": 1024})
+                                 "max_size": 2097152})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], 2)
         file_export.refresh_from_db()
-        self.assertEqual(file_export.get_backend_kwargs(), {"patterns": ["/tmp/b.log"], "max_size": 1024})
+        self.assertEqual(file_export.get_backend_kwargs(), {"patterns": ["/tmp/b.log"], "max_size": 2097152})
         event = self._audit_events(post_event)[0]
         self.assertEqual(event.payload["object"]["prev_value"]["patterns"], ["/tmp/a.log"])
         self.assertEqual(event.payload["object"]["new_value"]["patterns"], ["/tmp/b.log"])
@@ -148,7 +148,7 @@ class TurboFileExportAPITestCase(TurboAPITestCase):
         self.set_permissions("turbo.change_fileexport")
         response = self.put(reverse("turbo_api:file_export", args=(file_export.pk,)),
                             {"name": get_random_string(12), "description": "Support", "patterns": ["/tmp/a.log"],
-                             "max_size": 1024})
+                             "max_size": 1048576})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], 1)
 

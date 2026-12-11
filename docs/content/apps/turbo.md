@@ -155,7 +155,7 @@ Create a file export with the [API](#apiturbofile_exports). The web console does
 |`name`|A name. Two file exports cannot have the same name.|
 |`description`|Optional.|
 |`patterns`|1 to 32 absolute path patterns, for example `/var/log/install.log*`. Each one is at most 1024 characters, must start with a `/`, and must not contain a `..` segment or a `**`. See the syntax below.|
-|`max_size`|The maximum **uncompressed** total, in bytes. 104857600 (100 MB) by default, 524288000 (500 MB) at most. File sizes are known before anything is written, so the agent decides what to include first, in a stable path order, and reports what it skipped.|
+|`max_size`|The maximum **uncompressed** total, in bytes. 104857600 (100 MiB) by default, 1048576 (1 MiB) at least, and 524288000 (500 MiB) at most. File sizes are known before anything is written, so the agent decides what to include first, in a stable path order, and reports what it skipped.|
 
 The agent matches the patterns with `fnmatch`, which macOS provides. The syntax is the shell glob syntax, with one important limit:
 

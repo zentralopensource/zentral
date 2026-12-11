@@ -4,7 +4,7 @@ from zentral.contrib.turbo.command_backends import (CommandBackend, get_command_
                                                     get_command_backend_class)
 from zentral.contrib.turbo.command_backends.base import BaseCommand
 from zentral.contrib.turbo.command_backends.file_export import (DEFAULT_MAX_SIZE, MAX_MAX_SIZE,
-                                                                MAX_PATTERNS)
+                                                                MAX_PATTERNS, MIN_MAX_SIZE)
 from zentral.contrib.turbo.models import Job, ScheduleMode
 from .utils import force_command
 
@@ -126,6 +126,18 @@ class TurboCommandBackendsTestCase(TestCase):
     def test_file_export_max_size_default(self):
         data = self._validate_file_export({"patterns": ["/var/log/install.log"]})
         self.assertEqual(data["max_size"], DEFAULT_MAX_SIZE)
+
+    def test_file_export_max_size_bounds(self):
+        self.assertEqual((MIN_MAX_SIZE, MAX_MAX_SIZE), (2**20, 500 * 2**20))
+        for max_size in (MIN_MAX_SIZE, MAX_MAX_SIZE):
+            data = self._validate_file_export({"patterns": ["/tmp/x"], "max_size": max_size})
+            self.assertEqual(data["max_size"], max_size)
+
+    def test_file_export_max_size_too_small(self):
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self._validate_file_export({"patterns": ["/tmp/x"], "max_size": MIN_MAX_SIZE - 1})
+        self.assertEqual(cm.exception.detail,
+                         {"max_size": ["Ensure this value is greater than or equal to 1048576."]})
 
     def test_file_export_max_size_above_absolute(self):
         with self.assertRaises(serializers.ValidationError) as cm:
