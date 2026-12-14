@@ -132,8 +132,16 @@ ACCEPTED_QUERIES = (
     # a name can start with a keyword
     'events | where notes == 1 and trueish == 2 and nullable == 3 and linked_at == 4 and android == 5',
     'events | stats count() as notified by inbox, ascent | sort descent desc',
-    # after a dot, digits are a key, with or without a leading zero
+    # after a dot, every word is a key as written
     'events | where machine.tags.007 == "build"',
+    'events | where payload.2fa_enabled == true and payload.1e3 == 1 and payload.0and == 2',
+    # not before a word operator
+    'events | where type not in ("a", "b") and payload.path not contains "x"',
+    'events | where payload.path not startswith "/Applications/" and payload.path not endswith ".app"',
+    'events | where machine.tags[].name not has any ("build") and machine.tags[].name not has all ("a", "b")',
+    'events | where not type not in ("a") and payload.not not in ("b")',
+    # a no-break space is a space
+    'events\u00a0|\u00a0where\u00a0type\u00a0==\u00a0"a\u00a0b"',
     # zero, and a decimal that starts with a zero
     'events | where payload.count == 0 and payload.ratio == -0.5 and payload.total == 10',
     # an expression in parentheses takes the arithmetic
@@ -190,7 +198,6 @@ REJECTED_QUERIES = (
     'events | where type in ("a", "b",)',
     'events | where type in "a"',
     'events | where machine.tags[].name has ("build")',
-    'events | where type not in ("a")',
     # paths
     'events | where machine.tags[-1].name == "x"',
     'events | where machine.tags[name == "x" and id == 5]',
@@ -210,6 +217,9 @@ REJECTED_QUERIES = (
     'events | where machine.tags[0] .name == "x"',
     'events | where machine.tags[ ].name == "x"',
     'events | where payload.`odd key` .name == "x"',
+    'events | where payload. `odd key` == "x"',
+    'events | where machine\u00a0.platform == "MACOS"',
+    'events | where machine.\u00a0platform == "MACOS"',
     # the entity type is in linked() only
     'events | where linked(santa_configuration, 18)',
     'events | where linked(Santa::Configuration)',
@@ -236,10 +246,19 @@ REJECTED_QUERIES = (
     'events | limit10',
     'events | fieldsa',
     'events | pathsby type',
-    # also after a key made of digits
+    # after a dot, a word is a key, and no keyword starts in it
     'events | where machine.tags.0and x == 1',
     'events | where payload.1is null',
     'events | where payload.2in ("a")',
+    # not is before in, has any, has all, contains, startswith and endswith only
+    'events | where type not',
+    'events | where type not "a"',
+    'events | where type not == "a"',
+    'events | where type not is null',
+    'events | where type not not in ("a")',
+    'events | where type is not in ("a")',
+    'events | where type notin ("a")',
+    'events | where type not has ("a")',
     # incomplete queries
     '',
     '| where type == "santa_event"',
@@ -248,6 +267,9 @@ REJECTED_QUERIES = (
     'events | where type == "santa_event" and',
     'events | where (type == "santa_event"',
     'events | where payload.decision is',
+    'events | where machine.',
+    'events | where machine.tags[',
+    'events | where machine.tags[0',
     'events | where not',
     'events | stats',
     'events | stats count() by',
@@ -379,6 +401,28 @@ class ZQLGrammarTestCase(SimpleTestCase):
         self.assertEqual(
             self.parse_where('a is not null'),
             ("is_not_null", ("path", "a"))
+        )
+
+    def test_not_before_a_word_operator(self):
+        for operator, data in (("contains", "not_contains"),
+                               ("startswith", "not_startswith"),
+                               ("endswith", "not_endswith")):
+            with self.subTest(operator=operator):
+                self.assertEqual(
+                    self.parse_where(f'a not {operator} "x"'),
+                    (data, ("path", "a"), '"x"')
+                )
+        for operator, data in (("in", "not_in"),
+                               ("has any", "not_has_any"),
+                               ("has all", "not_has_all")):
+            with self.subTest(operator=operator):
+                self.assertEqual(
+                    self.parse_where(f'a not {operator} ("x")'),
+                    (data, ("path", "a"), ("list", '"x"'))
+                )
+        self.assertEqual(
+            self.parse_where('not a not in ("x") == true'),
+            ("not_", ("compare", ("not_in", ("path", "a"), ("list", '"x"')), "==", ("boolean", "true")))
         )
 
     def test_datetime_arithmetic_binds_tighter_than_comparison(self):

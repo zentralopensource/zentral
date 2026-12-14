@@ -62,6 +62,12 @@ fields: _FIELDS key ("," key)*
            | membership _CONTAINS arithmetic -> contains
            | membership _STARTSWITH arithmetic -> startswith
            | membership _ENDSWITH arithmetic -> endswith
+           | membership _NOT _IN list -> not_in
+           | membership _NOT _HAS _ANY list -> not_has_any
+           | membership _NOT _HAS _ALL list -> not_has_all
+           | membership _NOT _CONTAINS arithmetic -> not_contains
+           | membership _NOT _STARTSWITH arithmetic -> not_startswith
+           | membership _NOT _ENDSWITH arithmetic -> not_endswith
            | membership _IS _NULL -> is_null
            | membership _IS _NOT _NULL -> is_not_null
 
@@ -83,8 +89,8 @@ linked: _LINKED "(" (ENTITY_TYPE | STRING) ("," linked_value)+ ")"
 ?linked_value: STRING | INT
 
 path: (IDENTIFIER | QUOTED_KEY) segment*
-segment: _DOT (key | DIGITS) -> member
-        | _LSQB INT _RSQB -> index
+segment: _DOT MEMBER_KEY -> member
+        | _LSQB INDEX _RSQB -> index
         | _LSQB _RSQB -> flatten
 ?key: NAME | QUOTED_KEY
 
@@ -127,23 +133,25 @@ TRUE: "true" _WORD_END
 FALSE: "false" _WORD_END
 
 // A path has no space: "a . b" and "tags [0]" are not "a.b" and "tags[0]".
-// The dot and the brackets of a path touch the key, the index or the bracket on each side.
-_DOT: /(?<=[A-Za-z0-9_`\]])\.(?=[A-Za-z0-9_`])/
-_LSQB: /(?<=[A-Za-z0-9_`\]])\[(?=[0-9\]])/
+// Each part of a path looks behind and touches the part before it. No part looks ahead,
+// so the error for "machine." is the missing key at the end of the query, and not the dot.
+_DOT: /(?<=[A-Za-z0-9_`\]])\./
+_LSQB: /(?<=[A-Za-z0-9_`\]])\[/
 _RSQB: /(?<=[0-9\[])\]/
+// After a dot, every word is a key as written: "true", "007", "2fa_enabled". Backticks for the rest.
+MEMBER_KEY: /(?<=\.)([A-Za-z0-9_]+|`[^`.\x00-\x1f]+`)/
+INDEX: /(?<=\[)(0|[1-9][0-9]*)/
 
 NAME: /[A-Za-z_][A-Za-z0-9_]*/
 // A name at the start of an expression, and an alias, which a later stage reads as a path.
 // The keywords that can start an expression are not names there, so a key named "true" takes backticks
-// at the head of a path, and reads as a name after a dot.
+// at the head of a path, and reads as a key after a dot.
 // "null" is not a name there either, so "x == null" is a syntax error and not a path that matches nothing.
 IDENTIFIER: /(?!(not|true|false|null|linked)(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/
 ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
 // A key that is not an identifier: a space, a hyphen. Never a dot, which is always a separator,
 // and never a control character.
 QUOTED_KEY: /`[^`.\x00-\x1f]+`/
-// A key made of digits, after a dot: "tags.007" is the key "007".
-DIGITS: /[0-9]+(?![A-Za-z0-9_])/
 // No leading zero in a number, as in JSON: "007" is not 7.
 INT: /0|[1-9][0-9]*/
 NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/
@@ -152,6 +160,7 @@ DURATION: /(0|[1-9][0-9]*)[smhdw](?![A-Za-z0-9_])/
 STRING: /"([^"\\\x00-\x1f]|\\(["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"/
 
 COMMENT: /\/\/[^\n]*/
-%import common.WS
+// A no-break space is a space: a query pasted from a web page or a chat can have one, and it does not show.
+WS: /[ \t\f\r\n\u00a0]+/
 %ignore WS
 %ignore COMMENT
