@@ -123,6 +123,8 @@ An import of a standard Osquery pack publishes a `zentral_audit` event for each 
 
 The Osquery API publishes the same `zentral_audit` events as the web console now. The nine endpoints of the automatic table constructions, the configurations, the configuration packs, the enrollments, the file categories, the packs and the queries were the last ones that changed an object with no record of it.
 
+The macOS Osquery enrollment package keeps the Osquery database when the machine is already enrolled with the same enrollment on the same Zentral server. Before, the package deleted the database at each installation, so the machine enrolled again each time Munki installed the package, for example after a change to a flag of the configuration. The machine keeps its node key now, and gets the new flags without a new enrollment. The package still deletes the database when it is for a different enrollment or for a server with a different FQDN. A machine gets the tags and the business unit of its enrollment when it enrolls: a change to the configuration or to the enrollment does not apply them again to the enrolled machines.
+
 
 #### Santa
 

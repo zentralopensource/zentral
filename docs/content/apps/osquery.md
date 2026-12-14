@@ -57,6 +57,20 @@ The report does not carry the difference between the two values of an object. Th
 
 The secret of an enrollment is in the API, in the macOS package, in the Linux script and in the PowerShell script. `Osquery::Action::"viewEnrollment"` opens the enrollment, and `Osquery::Action::"viewEnrollmentSecret"`, on the enrollment, gives its secret: a `null` secret in `/api/osquery/enrollments/` without it, and a 403 on each download. See [Enrollment secrets and PBAC](inventory.md#enrollment-secrets-and-pbac).
 
+## macOS enrollment package
+
+The macOS enrollment package of an enrollment configures the `pro.zentral.osqueryd` launch daemon. The launch daemon starts the `osqueryd` binary of the machine with the flags of the configuration. The package installs Osquery only if the enrollment has an Osquery release.
+
+### Osquery database
+
+Osquery keeps the node key of the machine in its database, `/usr/local/zentral/osquery/db`. Zentral identifies the machine with this node key.
+
+The package keeps the database when the machine is already enrolled with the same enrollment, on the same Zentral server. The machine keeps its node key and does not enroll again. This is the case when Munki installs the package again, for example after a change to the flags of the configuration: the package writes the new flags and starts `osqueryd` again.
+
+The package deletes the database when it is for a different enrollment, or for a Zentral server with a different FQDN. The machine then enrolls again.
+
+A machine gets the tags and the business unit of its enrollment when it enrolls. A new installation of the package for the same enrollment does not apply them again. To make a machine enroll again, delete `/usr/local/zentral/osquery/db` on the machine and restart the `pro.zentral.osqueryd` launch daemon, or move the machine to a different enrollment.
+
 ## HTTP API
 
 ### Requests

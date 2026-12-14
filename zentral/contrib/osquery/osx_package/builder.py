@@ -69,19 +69,23 @@ class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
     def extra_build_steps(self):
         osqueryd_paths_replacement = ("%OSQUERYD_PATHS%", self._get_serialized_osqueryd_paths())
 
-        # enroll secret secret and osqueryd paths in preinstall
+        tls_hostname = self.get_api_fqdn()
+        tls_hostname_replacement = ("%TLS_HOSTNAME%", tls_hostname)
+
+        # enroll secret secret, enrollment and osqueryd paths in preinstall
         self.replace_in_file(
             self.get_build_path("scripts", "preinstall"),
             (("%ENROLL_SECRET_SECRET%", self.build_kwargs["enrollment_secret_secret"]),
+             ("%ENROLLMENT_ID%", str(self.enrollment.pk)),
+             tls_hostname_replacement,
              # the package installs an osqueryd, so the machine does not need one already
              ("%OSQUERYD_INCLUDED%", "1" if self.build_kwargs.get("release") else "0"),
              osqueryd_paths_replacement)
         )
 
         # tls_hostname and osqueryd paths in postinstall
-        tls_hostname = self.get_api_fqdn()
         self.replace_in_file(self.get_build_path("scripts", "postinstall"),
-                             (("%TLS_HOSTNAME%", tls_hostname), osqueryd_paths_replacement))
+                             (tls_hostname_replacement, osqueryd_paths_replacement))
 
         # Extra flags
         extra_flags = self.build_kwargs["serialized_flags"]

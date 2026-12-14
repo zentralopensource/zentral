@@ -85,6 +85,26 @@ class OsqueryOSXPackageTestCase(TestCase):
             postinstall
         )
 
+    # osquery database
+
+    def test_preinstall_keeps_the_database_of_the_same_enrollment_on_the_same_server(self):
+        enrollment = force_enrollment()
+        preinstall = self._build_scripts(enrollment)["preinstall"]
+        self.assertIn('ENROLLMENT_PLIST="$ZENTRAL_OSQUERY_ROOT/enrollment.plist"', preinstall)
+        self.assertIn(
+            'if [[ -d "$OSQUERY_ROCKSDB_PATH" ]]; then\n'
+            '    INSTALLED_ENROLLMENT_ID="$(/usr/bin/plutil -extract enrollment.id raw "$ENROLLMENT_PLIST" '
+            '2> /dev/null)"\n'
+            '    INSTALLED_FQDN="$(/usr/bin/plutil -extract fqdn raw "$ENROLLMENT_PLIST" 2> /dev/null)"\n'
+            f'    if [[ "$INSTALLED_ENROLLMENT_ID" != "{enrollment.pk}" ]] '
+            '|| [[ "$INSTALLED_FQDN" != "zentral" ]]; then\n'
+            '        /bin/rm -rf "$OSQUERY_ROCKSDB_PATH"\n'
+            '    fi\n'
+            'fi\n',
+            preinstall
+        )
+        self.assertEqual(preinstall.count("/bin/rm -rf"), 1)
+
     def test_no_release_no_product_archive_and_no_extra_package(self):
         builder = OsqueryZentralEnrollPkgBuilder(force_enrollment())
         self.addCleanup(builder._clean)

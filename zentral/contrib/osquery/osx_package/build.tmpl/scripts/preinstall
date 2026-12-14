@@ -4,11 +4,12 @@
 ZENTRAL_OSQUERY_ROOT="/usr/local/zentral/osquery"
 OSQUERY_ROCKSDB_PATH="$ZENTRAL_OSQUERY_ROOT/db"
 OSQUERY_ENROLL_SECRET_PATH="$ZENTRAL_OSQUERY_ROOT/enroll_secret.txt"
+ENROLLMENT_PLIST="$ZENTRAL_OSQUERY_ROOT/enrollment.plist"
 VENDOR_OSQUERY_PLIST="/Library/LaunchDaemons/com.facebook.osqueryd.plist"
 LEGACY_WATCHDOG_PLIST="/Library/LaunchDaemons/io.zentral.osquery.watchdog.plist"
 ZENTRAL_OSQUERY_PLIST="/Library/LaunchDaemons/pro.zentral.osqueryd.plist"
 
-# stop before the steps below remove the osquery database, if the launch daemon has no osqueryd to start
+# stop before the steps below unload the launch daemon, if the launch daemon has no osqueryd to start
 OSQUERYD_PATH=""
 for CANDIDATE_PATH in %OSQUERYD_PATHS%
 do
@@ -42,9 +43,14 @@ if [[ -e "$ZENTRAL_OSQUERY_PLIST" ]]; then
     /bin/launchctl unload "$ZENTRAL_OSQUERY_PLIST"
 fi
 
-# delete existing osquery DB to force enrollment
+# the osquery DB has the node key of the machine. keep it if the machine is enrolled with this enrollment
+# on this server. delete it in the other cases, to force a new enrollment.
 if [[ -d "$OSQUERY_ROCKSDB_PATH" ]]; then
-  /bin/rm -rf "$OSQUERY_ROCKSDB_PATH"
+    INSTALLED_ENROLLMENT_ID="$(/usr/bin/plutil -extract enrollment.id raw "$ENROLLMENT_PLIST" 2> /dev/null)"
+    INSTALLED_FQDN="$(/usr/bin/plutil -extract fqdn raw "$ENROLLMENT_PLIST" 2> /dev/null)"
+    if [[ "$INSTALLED_ENROLLMENT_ID" != "%ENROLLMENT_ID%" ]] || [[ "$INSTALLED_FQDN" != "%TLS_HOSTNAME%" ]]; then
+        /bin/rm -rf "$OSQUERY_ROCKSDB_PATH"
+    fi
 fi
 
 # create directory for osquery and rocksDB
