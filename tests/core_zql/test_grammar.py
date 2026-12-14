@@ -138,6 +138,9 @@ ACCEPTED_QUERIES = (
     'events | where payload.count == 0 and payload.ratio == -0.5 and payload.total == 10',
     # an expression in parentheses takes the arithmetic
     'events | where (created_at) + 1d > now()',
+    # the spaces around a path, and around the punctuation that is not in a path
+    'events | where ( machine.tags[0].name == "x" ) and count ( ) > 1 and f( machine.tags[].id , 1 )',
+    'events | where machine.tags.0 == 1 and machine.tags.0.`odd key`[1][].x == 2',
 )
 
 
@@ -195,6 +198,18 @@ REJECTED_QUERIES = (
     'events | where machine.tags. == "x"',
     'events | where `` == "x"',
     'events | where payload.`a\tb` == "x"',
+    # a path has no space
+    'events | where machine . platform == "MACOS"',
+    'events | where machine .platform == "MACOS"',
+    'events | where machine. platform == "MACOS"',
+    'events | where machine\n.platform == "MACOS"',
+    'events | where machine. // a comment\nplatform == "MACOS"',
+    'events | where machine.tags [0].name == "x"',
+    'events | where machine.tags[ 0].name == "x"',
+    'events | where machine.tags[0 ].name == "x"',
+    'events | where machine.tags[0] .name == "x"',
+    'events | where machine.tags[ ].name == "x"',
+    'events | where payload.`odd key` .name == "x"',
     # the entity type is in linked() only
     'events | where linked(santa_configuration, 18)',
     'events | where linked(Santa::Configuration)',
@@ -221,6 +236,10 @@ REJECTED_QUERIES = (
     'events | limit10',
     'events | fieldsa',
     'events | pathsby type',
+    # also after a key made of digits
+    'events | where machine.tags.0and x == 1',
+    'events | where payload.1is null',
+    'events | where payload.2in ("a")',
     # incomplete queries
     '',
     '| where type == "santa_event"',
