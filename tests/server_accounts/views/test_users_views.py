@@ -4,7 +4,7 @@ import time
 from unittest.mock import patch
 
 import pyotp
-from accounts.events import PasswordChangeEvent, PasswordResetRequestEvent
+from accounts.events import PasswordChangeEvent, PasswordResetRequestEvent, post_verification_device_event
 from accounts.models import APIToken, User, UserTOTP, UserWebAuthn
 from accounts.password_validation import PasswordNotAlreadyUsedValidator
 from django.contrib.auth.models import Group
@@ -1365,6 +1365,10 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertTemplateUsed(response, "accounts/user_verification_devices.html")
         self.assertEqual(UserTOTP.objects.filter(pk=user_totp.pk).count(), 0)
         self.assertNotContains(response, user_totp.name)
+
+    def test_post_verification_device_event_unknown_action(self):
+        with self.assertRaisesMessage(ValueError, "Unknown verification device action: yolo"):
+            post_verification_device_event(None, self.ui_user, "yolo")
 
     # add WebAuthn device
 
