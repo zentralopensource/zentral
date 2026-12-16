@@ -21,6 +21,15 @@ then
     /usr/bin/plutil -replace osqueryd_path -string "$OSQUERYD_PATH" "$ENROLLMENT_PLIST"
 fi
 
+# osqueryd loads the extensions of this file when it starts. not with a configuration that sets its own file.
+if [[ "%LOAD_EXTENSIONS%" == "1" ]]
+then
+%EXTENSIONS_STATE_SCRIPT%
+    echo "$EXTENSIONS_STATE" | /usr/bin/cut -d " " -f 3- > "%EXTENSIONS_LOAD_FILE%"
+    # the installcheck script of the munki pkginfo reads this to install again when the extensions change
+    /usr/bin/plutil -replace extensions -string "$EXTENSIONS_STATE" "$ENROLLMENT_PLIST"
+fi
+
 # load launch daemon
 /bin/launchctl load -w "$ZENTRAL_OSQUERY_PLIST"
 

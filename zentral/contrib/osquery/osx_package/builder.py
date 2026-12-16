@@ -17,6 +17,22 @@ OSQUERYD_PATHS = (
 LAUNCH_DAEMON_LABEL = "pro.zentral.osqueryd"
 LAUNCH_DAEMON_PLIST = f"/Library/LaunchDaemons/{LAUNCH_DAEMON_LABEL}.plist"
 
+EXTENSIONS_DIR = "/opt/osquery-extensions"
+EXTENSIONS_LOAD_FILE = "/usr/local/zentral/osquery/extensions.load"
+
+# one line for each extension, with its checksum, its size and its path. the postinstall script and the
+# installcheck script share these commands: with a difference between them, munki installs the package on
+# each run. osqueryd starts an extension as root, and only verifies the owner and the world-writable bit of
+# the file. the commands also refuse a file or a directory that a group can write.
+EXTENSIONS_STATE_SCRIPT = (
+    'EXTENSIONS_STATE=""\n'
+    f'if [[ -n "$(/usr/bin/find "{EXTENSIONS_DIR}" -maxdepth 0 -type d -user 0 ! -perm +022 2> /dev/null)" ]]\n'
+    'then\n'
+    f'EXTENSIONS_STATE="$(/usr/bin/find "{EXTENSIONS_DIR}" -maxdepth 1 -type f -name "*.ext" -user 0 '
+    '-perm -100 ! -perm +022 -exec /usr/bin/cksum {} + 2> /dev/null | /usr/bin/sort)"\n'
+    'fi\n'
+)
+
 
 class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
     name = "Zentral Osquery Enrollment"
@@ -28,9 +44,14 @@ class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
     local_subfolder = "osquery"
 
     def __init__(self, enrollment, version=None):
+        serialized_flags = enrollment.configuration.get_serialized_flags()
+        # a configuration that sets this flag has its own file, with its own list of extensions. the package
+        # does not load the extensions then. the build adds the flag of the package to the list, so this is
+        # not a test for the scripts to do later.
+        self.loads_extensions = not any(flag.startswith("--extensions_autoload=") for flag in serialized_flags)
         super().__init__(enrollment, version,
                          release=enrollment.osquery_release,
-                         serialized_flags=enrollment.configuration.get_serialized_flags())
+                         serialized_flags=serialized_flags)
 
     def get_product_archive_title(self):
         if self.build_kwargs.get("release"):
@@ -44,6 +65,16 @@ class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
         return extra_packages
 
     def get_extra_installcheck_script(self):
+        extensions_test = ""
+        if self.loads_extensions:
+            extensions_test = (
+                # the extensions are not the ones that the launch daemon loads. without the key in the plist,
+                # plutil fails: the installed state is empty, as for a machine without an extension.
+                f'{EXTENSIONS_STATE_SCRIPT}'
+                'INSTALLED_EXTENSIONS_STATE="$($PLUTIL -extract extensions raw $ENROLLMENT_PLIST 2> /dev/null)" '
+                '|| INSTALLED_EXTENSIONS_STATE=""\n'
+                '[[ "$EXTENSIONS_STATE" != "$INSTALLED_EXTENSIONS_STATE" ]] && exit 0\n'
+            )
         return (
             f'OSQUERYD_PATH="$($PLUTIL -extract osqueryd_path raw $ENROLLMENT_PLIST 2> /dev/null)"\n'
             f'for CANDIDATE_PATH in {self._get_serialized_osqueryd_paths()}\n'
@@ -57,6 +88,7 @@ class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
             # the launch daemon is gone, or does not run
             f'[[ ! -f "{LAUNCH_DAEMON_PLIST}" ]] && exit 0\n'
             f'/bin/launchctl list {LAUNCH_DAEMON_LABEL} 2> /dev/null | grep -q \'"PID"\' || exit 0\n'
+            f'{extensions_test}'
             'break\n'
             'fi\n'
             'done\n'
@@ -83,12 +115,19 @@ class OsqueryZentralEnrollPkgBuilder(EnrollmentPackageBuilder):
              osqueryd_paths_replacement)
         )
 
-        # tls_hostname and osqueryd paths in postinstall
+        # tls_hostname, osqueryd paths and extensions in postinstall
         self.replace_in_file(self.get_build_path("scripts", "postinstall"),
-                             (tls_hostname_replacement, osqueryd_paths_replacement))
+                             (tls_hostname_replacement,
+                              osqueryd_paths_replacement,
+                              ("%LOAD_EXTENSIONS%", "1" if self.loads_extensions else "0"),
+                              ("%EXTENSIONS_STATE_SCRIPT%", EXTENSIONS_STATE_SCRIPT),
+                              ("%EXTENSIONS_LOAD_FILE%", EXTENSIONS_LOAD_FILE)))
 
         # Extra flags
         extra_flags = self.build_kwargs["serialized_flags"]
+
+        if self.loads_extensions:
+            extra_flags.append(f"--extensions_autoload={EXTENSIONS_LOAD_FILE}")
 
         # include the certs and point to them in the ProgramArguments if necessary
         tls_server_certs_install_path = self.include_tls_server_certs()

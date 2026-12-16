@@ -71,6 +71,26 @@ The package deletes the database when it is for a different enrollment, or for a
 
 A machine gets the tags and the business unit of its enrollment when it enrolls. A new installation of the package for the same enrollment does not apply them again. To make a machine enroll again, delete `/usr/local/zentral/osquery/db` on the machine and restart the `pro.zentral.osqueryd` launch daemon, or move the machine to a different enrollment.
 
+### Extensions
+
+The package loads the [Osquery extensions](https://osquery.readthedocs.io/en/stable/deployment/extensions/) that it finds in `/opt/osquery-extensions` on the machine. Zentral does not distribute the extensions. Install them with your own packages, for example with Munki. The `macadmins-extension` recipe of the [Zentral AutoPkg recipes](https://github.com/autopkg/zentral-recipes) builds a package that installs the [Mac Admins extension](https://github.com/macadmins/osquery-extension) in this directory.
+
+Osquery runs an extension as `root`. The package only loads an extension when these conditions are true:
+
+* The `/opt/osquery-extensions` directory is owned by `root`, and the group and the other users cannot write to it.
+* The extension is a file with a name that ends with `.ext`, not a symbolic link.
+* The file is owned by `root`, the owner can execute it, and the group and the other users cannot write to it.
+
+The postinstall script of the package writes the paths of the extensions in `/usr/local/zentral/osquery/extensions.load`, and the package sets the `extensions_autoload` flag to this file.
+
+If the configuration has its own `extensions_autoload` option, the package keeps it and does not manage the extensions: it does not write the file, and its installcheck script does not look at `/opt/osquery-extensions`. In that case, you manage the file of the option, and you restart `osqueryd` after each change to it.
+
+Osquery reads the file only when it starts. With a Monolith enrollment package, the installcheck script compares the extensions on the machine with the extensions that the package found at its last installation. When an extension is added, replaced or removed, Munki installs the enrollment package again: the package writes the file and starts `osqueryd` again, and the machine does not enroll again. Munki evaluates the installcheck scripts before it installs the items of a run, so the change is applied at the run after the one that installs the extension.
+
+Without Monolith, install the enrollment package again after a change to the extensions.
+
+To verify which extensions a machine loaded, query the `osquery_extensions` table.
+
 ## HTTP API
 
 ### Requests
