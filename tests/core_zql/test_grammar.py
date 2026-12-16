@@ -149,6 +149,12 @@ ACCEPTED_QUERIES = (
     # the spaces around a path, and around the punctuation that is not in a path
     'events | where ( machine.tags[0].name == "x" ) and count ( ) > 1 and f( machine.tags[].id , 1 )',
     'events | where machine.tags.0 == 1 and machine.tags.0.`odd key`[1][].x == 2',
+    # in backticks: a backtick, a backslash, a control character with an escape, and no character at all
+    'events | where payload.`a\\`b` == 1 and payload.`a\\tb` == 2 and payload.`C:\\\\Users` == 3',
+    'events | where payload.`say "hi"` == 1 and payload.`\\" \\/ \\b \\f \\n \\r \\u00e9 \\u0060` == 2',
+    'events | where `` == "x" and payload.`` == 1 and payload.``.``[0] == 2',
+    'events | where `a\\\\`.b == 1',
+    'events | fields ``, `a\\`b`',
 )
 
 
@@ -203,8 +209,17 @@ REJECTED_QUERIES = (
     'events | where machine.tags[name == "x" and id == 5]',
     'events | where machine..tags == "x"',
     'events | where machine.tags. == "x"',
-    'events | where `` == "x"',
+    # in backticks, a control character is written with an escape
     'events | where payload.`a\tb` == "x"',
+    'events | where payload.`a\nb` == "x"',
+    # in backticks, the escapes of a string and \`, and no other
+    'events | where payload.`a\\qb` == "x"',
+    'events | where payload.`a\\u00e` == "x"',
+    'events | where payload.`a\\` == "x"',
+    'events | where `a``b` == "x"',
+    # a dot written with an escape is a dot
+    'events | where payload.`a\\u002eb` == "x"',
+    'events | where payload.`a\\u002Eb` == "x"',
     # a path has no space
     'events | where machine . platform == "MACOS"',
     'events | where machine .platform == "MACOS"',
@@ -473,6 +488,16 @@ class ZQLGrammarTestCase(SimpleTestCase):
             ("path", "machine", ("member", "`odd key`"), ("member", "name"))
         )
 
+    def test_keys_in_backticks(self):
+        self.assertEqual(
+            self.parse_where("payload.`a\\`b`.``"),
+            ("path", "payload", ("member", "`a\\`b`"), ("member", "``"))
+        )
+        self.assertEqual(
+            self.parse_where("``.`C:\\\\Users`"),
+            ("path", "``", ("member", "`C:\\\\Users`"))
+        )
+
     def test_keywords_at_the_head_of_an_expression(self):
         self.assertEqual(
             self.parse_where("true == `true`"),
@@ -557,8 +582,20 @@ class ZQLGrammarTestCase(SimpleTestCase):
              ("compare", ("path", "stats", ("member", "limit")), "==", "1"))
         )
 
+    def test_no_lalr_conflict(self):
+        # LALR resolves a shift/reduce conflict as a shift, and warns only with debug
+        with self.assertNoLogs("lark", level="WARNING"):
+            load_grammar(parser="lalr", debug=True)
+
+    def test_lark_warns_about_a_lalr_conflict(self):
+        # without this warning, test_no_lalr_conflict passes on any grammar
+        with self.assertLogs("lark", level="WARNING") as cm:
+            Lark('start: e\ne: e "+" e | "x"\n', parser="lalr", debug=True)
+        self.assertIn("Shift/Reduce conflict", cm.output[0])
+
     def test_no_ambiguity(self):
-        # LALR resolves a shift/reduce conflict silently, Earley reports each ambiguity as an _ambig node
+        # the conflict test covers the whole grammar, this one covers the queries:
+        # Earley reports each ambiguity as an _ambig node
         earley_parser = load_grammar(parser="earley", ambiguity="explicit")
         for query in ACCEPTED_QUERIES:
             with self.subTest(query=query):

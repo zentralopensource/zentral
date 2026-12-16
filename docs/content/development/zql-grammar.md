@@ -56,7 +56,7 @@ The only arithmetic is a datetime plus or minus a duration. The right side of `+
 - **Booleans** are `true` and `false`. There is no `null` literal: use `is null`, `is not null` or `isPresent(x)`.
 - **Lists** are one or more literals in parentheses, with no trailing comma. A list is the right side of `in`, `has any` and `has all` only.
 - **Paths** select keys with dots and array elements with brackets. `machine.tags[0].name` selects element 0, `machine.tags[].name` selects every element, and `machine.tags.0` selects a key named `0`. After a dot, every word is a key as you write it: `payload.true` selects the key `true`, `machine.tags.007` the key `007` and `payload.2fa_enabled` the key `2fa_enabled`. A path has no space: `machine . platform` and `machine.tags [0]` are errors.
-- **Backticks** quote a key that is not an identifier, for example ``machine.`workspace-one`.name``. A backtick key cannot contain a dot: a dot is always a separator. It cannot contain a control character.
+- **Backticks** quote a key that is not a word, for example ``machine.`workspace-one`.name``. Between the backticks, the escapes are the escapes of a string, and `` \` `` for a backtick: `` payload.`a\`b` `` selects the key ``a`b``, and `` payload.`C:\\Users` `` the key `C:\Users`. Another escape is an error. A control character is an error: write it with an escape, for example `` payload.`a\tb` ``. Two backticks with nothing between them select the key with an empty name: ``` payload.`` ```. A key in backticks cannot contain a dot, and `\u002e` is an error too: a dot is always a separator.
 - **Keywords** are lowercase, and the language is case-sensitive. A keyword stops at the end of the word: `wherea` and `limit10` are errors.
 - A keyword is a keyword only where the grammar accepts one. `stats count() by by` groups on a field named `by`, and `where by == "x"` filters on it.
 - At the start of an expression, and in an alias, `not`, `true`, `false`, `null` and `linked` are not names. To select a key with one of these names at the start of a path, use backticks: `` `true` ``. After a dot, no word is a keyword.
@@ -206,7 +206,7 @@ _DOT: /(?<=[A-Za-z0-9_`\]])\./
 _LSQB: /(?<=[A-Za-z0-9_`\]])\[/
 _RSQB: /(?<=[0-9\[])\]/
 // After a dot, every word is a key as written: "true", "007", "2fa_enabled". Backticks for the rest.
-MEMBER_KEY: /(?<=\.)([A-Za-z0-9_]+|`[^`.\x00-\x1f]+`)/
+MEMBER_KEY: /(?<=\.)/ (/[A-Za-z0-9_]+/ | _BACKTICKS)
 INDEX: /(?<=\[)(0|[1-9][0-9]*)/
 
 NAME: /[A-Za-z_][A-Za-z0-9_]*/
@@ -216,9 +216,11 @@ NAME: /[A-Za-z_][A-Za-z0-9_]*/
 // "null" is not a name there either, so "x == null" is a syntax error and not a path that matches nothing.
 IDENTIFIER: /(?!(not|true|false|null|linked)(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/
 ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
-// A key that is not an identifier: a space, a hyphen. Never a dot, which is always a separator,
-// and never a control character.
-QUOTED_KEY: /`[^`.\x00-\x1f]+`/
+// A key that is not an identifier: a space, a hyphen, a backtick, no character at all.
+// The escapes are those of a string, and "\`". A control character is written with an escape.
+// Never a dot, which is always a separator: not as a character, and not as "\u002e".
+QUOTED_KEY: _BACKTICKS
+_BACKTICKS: /`([^`.\\\x00-\x1f]|\\([`"\\\/bfnrt]|u(?!002[eE])[0-9a-fA-F]{4}))*`/
 // No leading zero in a number, as in JSON: "007" is not 7.
 INT: /0|[1-9][0-9]*/
 NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/

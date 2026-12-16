@@ -139,7 +139,7 @@ _DOT: /(?<=[A-Za-z0-9_`\]])\./
 _LSQB: /(?<=[A-Za-z0-9_`\]])\[/
 _RSQB: /(?<=[0-9\[])\]/
 // After a dot, every word is a key as written: "true", "007", "2fa_enabled". Backticks for the rest.
-MEMBER_KEY: /(?<=\.)([A-Za-z0-9_]+|`[^`.\x00-\x1f]+`)/
+MEMBER_KEY: /(?<=\.)/ (/[A-Za-z0-9_]+/ | _BACKTICKS)
 INDEX: /(?<=\[)(0|[1-9][0-9]*)/
 
 NAME: /[A-Za-z_][A-Za-z0-9_]*/
@@ -149,9 +149,11 @@ NAME: /[A-Za-z_][A-Za-z0-9_]*/
 // "null" is not a name there either, so "x == null" is a syntax error and not a path that matches nothing.
 IDENTIFIER: /(?!(not|true|false|null|linked)(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/
 ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
-// A key that is not an identifier: a space, a hyphen. Never a dot, which is always a separator,
-// and never a control character.
-QUOTED_KEY: /`[^`.\x00-\x1f]+`/
+// A key that is not an identifier: a space, a hyphen, a backtick, no character at all.
+// The escapes are those of a string, and "\`". A control character is written with an escape.
+// Never a dot, which is always a separator: not as a character, and not as "\u002e".
+QUOTED_KEY: _BACKTICKS
+_BACKTICKS: /`([^`.\\\x00-\x1f]|\\([`"\\\/bfnrt]|u(?!002[eE])[0-9a-fA-F]{4}))*`/
 // No leading zero in a number, as in JSON: "007" is not 7.
 INT: /0|[1-9][0-9]*/
 NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/
