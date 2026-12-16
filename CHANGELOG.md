@@ -751,7 +751,9 @@ Fixed an MDM blueprint that serialized its artifacts in a different order on eac
 
 The file of a deleted MDM data asset is removed from the storage now. Every version that was deleted, alone or with its artifact, kept its file in the storage.
 
-Fixed an MDM data asset update that was rejected when it kept the same file: the check against the latest version of the artifact included the version to update. An update of only a platform, a shard or a tag compared the asset with itself.
+Fixed an MDM data asset API update that was rejected when it kept the same file, or when it used the file of another version of the artifact. The check that the file is different from the latest version is for a new version only now. An update of only a platform, a shard or a tag, for example from the `zentral_mdm_data_asset` Terraform resource, compared the asset with itself.
+
+Fixed an MDM declaration API update that was rejected when it kept the same payload, or when it used the payload of another version of the artifact. The check that the payload is different from the latest version is for a new version only now. An update of only a platform, a shard or a tag, for example from the `zentral_mdm_declaration` Terraform resource, failed with "The latest declaration of this artifact has the same Payload".
 
 The MDM data asset API accepts only XML property lists now, like the upload form. A binary property list was accepted, then stored and given to the devices as `text/xml`. An upload that used this is rejected now.
 

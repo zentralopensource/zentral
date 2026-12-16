@@ -123,7 +123,7 @@ def verify_declaration_source_payload(payload, artifact):
             raise ValueError("The latest declaration of this artifact has the same Payload")
 
 
-def verify_declaration_source(artifact, source, declaration, ensure_server_token=True):
+def verify_declaration_source(artifact, source, declaration, ensure_server_token=True, new_version=True):
     info = get_declaration_info(
         source,
         artifact.get_channel(),
@@ -133,5 +133,6 @@ def verify_declaration_source(artifact, source, declaration, ensure_server_token
     verify_declaration_source_type(info["type"], artifact)
     verify_declaration_source_identifier(info["identifier"], artifact)
     verify_declaration_source_server_token(info["server_token"], declaration)
-    verify_declaration_source_payload(info["payload"], artifact)
+    if new_version:
+        verify_declaration_source_payload(info["payload"], artifact)
     return info

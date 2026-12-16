@@ -1031,14 +1031,14 @@ class DataAssetSerializer(ArtifactVersionSerializer):
                 os.unlink(tmp_file.name)
                 raise serializers.ValidationError({error_field: "Invalid ZIP file"})
         # verify last version
-        latest_data_asset_qs = DataAsset.objects.filter(
-            artifact_version__artifact=data["artifact_version"]["artifact"]
-        )
-        if self.instance is not None:
-            latest_data_asset_qs = latest_data_asset_qs.exclude(artifact_version=self.instance.artifact_version)
-        latest_data_asset = latest_data_asset_qs.order_by("-artifact_version__version").first()
-        if latest_data_asset and latest_data_asset.file_sha256 == data["file_sha256"]:
-            raise serializers.ValidationError({error_field: "This file is not different from the latest one"})
+        if self.instance is None:
+            latest_data_asset = (
+                DataAsset.objects.filter(artifact_version__artifact=data["artifact_version"]["artifact"])
+                                 .order_by("-artifact_version__version")
+                                 .first()
+            )
+            if latest_data_asset and latest_data_asset.file_sha256 == data["file_sha256"]:
+                raise serializers.ValidationError({error_field: "This file is not different from the latest one"})
         # add data asset info
         tmp_file.seek(0)
         file = File(tmp_file)
@@ -1094,6 +1094,7 @@ class DeclarationSerializer(ArtifactVersionSerializer):
                 data["get_full_dict"],
                 declaration,
                 ensure_server_token=False,
+                new_version=declaration is None,
             )
         except ValueError as e:
             raise serializers.ValidationError({"source": str(e)})

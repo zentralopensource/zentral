@@ -394,6 +394,48 @@ class MDMDeclarationsAPIViewsTestCase(TestCase, LoginCase, RequestCase, ListOrde
             {'source': ['A declaration with a different Identifier exists for this artifact']}
         )
 
+    def test_update_declaration_payload_of_other_version(self):
+        artifact, (av2, av1) = force_artifact(
+            version_count=2,
+            artifact_type=Artifact.Type.CONFIGURATION,
+            decl_identifier=get_random_string(12),
+        )
+        av2.declaration.payload = {"Restrictions": {"ExternalStorage": "Allowed"}}
+        av2.declaration.save()
+        source = av1.declaration.get_full_dict()
+        source["Payload"] = av2.declaration.payload
+        self.set_permissions("mdm.change_declaration")
+        response = self.put(reverse("mdm_api:declaration", args=(av1.pk,)),
+                            data={"artifact": str(artifact.pk),
+                                  "source": source,
+                                  "macos": True,
+                                  "version": 1})
+        self.assertEqual(response.status_code, 200)
+        av1.refresh_from_db()
+        self.assertEqual(av1.declaration.payload, av2.declaration.payload)
+
+    def test_update_declaration_same_payload(self):
+        artifact, (av2, _) = force_artifact(
+            version_count=2,
+            artifact_type=Artifact.Type.CONFIGURATION,
+            decl_identifier=get_random_string(12),
+        )
+        source = av2.declaration.get_full_dict()
+        self.set_permissions("mdm.change_declaration")
+        response = self.put(reverse("mdm_api:declaration", args=(av2.pk,)),
+                            data={"artifact": str(artifact.pk),
+                                  "source": source,
+                                  "macos": True,
+                                  "shard_modulo": 10,
+                                  "default_shard": 5,
+                                  "version": 2})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["source"], source)
+        av2.refresh_from_db()
+        self.assertEqual(av2.shard_modulo, 10)
+        self.assertEqual(av2.default_shard, 5)
+        self.assertEqual(av2.declaration.get_full_dict(), source)
+
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_update_declaration(self, post_event):
         asset_artifact0, _ = force_artifact(artifact_type=Artifact.Type.DATA_ASSET)

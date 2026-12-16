@@ -950,6 +950,23 @@ class MDMDataAssetsAPIViewsTestCase(TestCase, LoginCase, RequestCase, ListOrderi
         self.assertEqual(ea_av.macos_min_version, "14.0")
         self.assertEqual(ea_av.data_asset.file_sha256, data_asset.file_sha256)
 
+    def test_update_data_asset_file_of_other_version(self):
+        artifact, (av2, av1) = force_artifact(version_count=2, artifact_type=Artifact.Type.DATA_ASSET)
+        data_asset = av2.data_asset
+        data_asset.file.open("rb")
+        content = data_asset.file.read()
+        data_asset.file.close()
+        self.set_permissions("mdm.change_dataasset")
+        response = self.put(reverse("mdm_api:data_asset", args=(av1.pk,)),
+                            data={"artifact": str(artifact.pk),
+                                  "type": "ZIP",
+                                  "source": base64.b64encode(content).decode("ascii"),
+                                  "macos": True,
+                                  "version": av1.version})
+        self.assertEqual(response.status_code, 200)
+        av1.refresh_from_db()
+        self.assertEqual(av1.data_asset.file_sha256, hashlib.sha256(content).hexdigest())
+
     def test_update_data_asset_source(self):
         artifact, (ea_av,) = force_artifact(artifact_type=Artifact.Type.DATA_ASSET)
         content = build_zipfile(random=True).getvalue()
