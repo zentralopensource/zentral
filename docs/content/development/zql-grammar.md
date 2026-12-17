@@ -28,18 +28,21 @@ The grammar is the file `zentral/core/zql/grammar.lark`. It is a [Lark](https://
 
 ## Precedence
 
-From the tightest to the loosest. Each level is left-associative, and parentheses group:
+From the tightest to the loosest. Parentheses group:
 
 | Level | Operators |
 | --- | --- |
 | 1 | `+` `-`: a datetime plus or minus a duration |
-| 2 | `in`, `has any`, `has all`, `contains`, `startswith`, `endswith`, each one also with `not` before it, `is null`, `is not null` |
+| 2 | `in`, `has any`, `has all`, `contains`, `startswith`, `endswith`, each one also with `not` before it |
 | 3 | `==` `!=` `<` `<=` `>` `>=` |
-| 4 | `not` |
-| 5 | `and` |
-| 6 | `or` |
+| 4 | `is null`, `is not null` |
+| 5 | `not` |
+| 6 | `and` |
+| 7 | `or` |
 
-A comparison does not chain: `a < b < c` is a syntax error.
+`and`, `or` and the datetime arithmetic are left-associative: `now() - 7d + 1h` is `(now() - 7d) + 1h`. The levels 2, 3 and 4 do not chain: `a < b < c`, `a in ("x") in (true)` and `a is null is null` are syntax errors.
+
+`is null` binds looser than a comparison, as in SQL: `a == b is null` is `(a == b) is null`. A null test is not the side of a comparison: `a is null == true` is a syntax error, and `(a is null) == true` is not.
 
 `not` before `in`, `has any`, `has all`, `contains`, `startswith` or `endswith` is one operator: `type not in ("a", "b")` is the same filter as `not type in ("a", "b")`. Before another operator it is a syntax error: write `not a == 1` or `a != 1`, and `a is not null`.
 
@@ -105,8 +108,9 @@ limit: _LIMIT INT
 
 fields: _FIELDS key ("," key)*
 
-// Precedence, loosest first. Each level is left-associative.
-// A comparison does not chain: "a < b < c" is a syntax error.
+// Precedence, loosest first. "or", "and" and the datetime arithmetic are left-associative.
+// A comparison, a membership operator and the null test do not chain:
+// "a < b < c", "a in (1) in (true)" and "a is null is null" are syntax errors.
 
 ?expr: or_expr
 
@@ -116,27 +120,30 @@ fields: _FIELDS key ("," key)*
 ?and_expr: not_expr
          | and_expr _AND not_expr -> and_
 
-?not_expr: comparison
+?not_expr: null_test
          | _NOT not_expr -> not_
+
+// As in SQL, the null test binds looser than a comparison: "a == b is null" is "(a == b) is null".
+?null_test: comparison
+          | comparison _IS _NULL -> is_null
+          | comparison _IS _NOT _NULL -> is_not_null
 
 ?comparison: membership
            | membership COMPARISON_OPERATOR membership -> compare
 
 ?membership: arithmetic
-           | membership _IN list -> in_
-           | membership _HAS _ANY list -> has_any
-           | membership _HAS _ALL list -> has_all
-           | membership _CONTAINS arithmetic -> contains
-           | membership _STARTSWITH arithmetic -> startswith
-           | membership _ENDSWITH arithmetic -> endswith
-           | membership _NOT _IN list -> not_in
-           | membership _NOT _HAS _ANY list -> not_has_any
-           | membership _NOT _HAS _ALL list -> not_has_all
-           | membership _NOT _CONTAINS arithmetic -> not_contains
-           | membership _NOT _STARTSWITH arithmetic -> not_startswith
-           | membership _NOT _ENDSWITH arithmetic -> not_endswith
-           | membership _IS _NULL -> is_null
-           | membership _IS _NOT _NULL -> is_not_null
+           | arithmetic _IN list -> in_
+           | arithmetic _HAS _ANY list -> has_any
+           | arithmetic _HAS _ALL list -> has_all
+           | arithmetic _CONTAINS arithmetic -> contains
+           | arithmetic _STARTSWITH arithmetic -> startswith
+           | arithmetic _ENDSWITH arithmetic -> endswith
+           | arithmetic _NOT _IN list -> not_in
+           | arithmetic _NOT _HAS _ANY list -> not_has_any
+           | arithmetic _NOT _HAS _ALL list -> not_has_all
+           | arithmetic _NOT _CONTAINS arithmetic -> not_contains
+           | arithmetic _NOT _STARTSWITH arithmetic -> not_startswith
+           | arithmetic _NOT _ENDSWITH arithmetic -> not_endswith
 
 ?arithmetic: literal
            | linked

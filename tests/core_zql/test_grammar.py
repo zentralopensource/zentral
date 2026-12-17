@@ -149,6 +149,8 @@ ACCEPTED_QUERIES = (
     # the spaces around a path, and around the punctuation that is not in a path
     'events | where ( machine.tags[0].name == "x" ) and count ( ) > 1 and f( machine.tags[].id , 1 )',
     'events | where machine.tags.0 == 1 and machine.tags.0.`odd key`[1][].x == 2',
+    # the null test of a comparison, and a null test in parentheses as the side of a comparison
+    'events | where payload.a == payload.b is null and (payload.c is null) == true',
     # in backticks: a backtick, a backslash, a control character with an escape, and no character at all
     'events | where payload.`a\\`b` == 1 and payload.`a\\tb` == 2 and payload.`C:\\\\Users` == 3',
     'events | where payload.`say "hi"` == 1 and payload.`\\" \\/ \\b \\f \\n \\r \\u00e9 \\u0060` == 2',
@@ -167,6 +169,14 @@ REJECTED_QUERIES = (
     # comparisons do not chain
     'events | where a < b < c',
     'events | where a == b == c',
+    # the membership operators and the null test do not chain
+    'events | where a in ("x") in (true)',
+    'events | where a contains "x" startswith "y"',
+    'events | where a not in ("x") not in (true)',
+    'events | where a is null is null',
+    'events | where a == b is null is not null',
+    # a null test is not the side of a comparison
+    'events | where a is null == true',
     # no null literal
     'events | where payload.decision == null',
     'events | where null == payload.decision',
@@ -392,8 +402,24 @@ class ZQLGrammarTestCase(SimpleTestCase):
             ("compare", ("in_", ("path", "a"), ("list", '"x"')), "==", ("boolean", "true"))
         )
         self.assertEqual(
+            self.parse_where('a == b in ("x")'),
+            ("compare", ("path", "a"), "==", ("in_", ("path", "b"), ("list", '"x"')))
+        )
+
+    def test_null_test_binds_looser_than_comparison(self):
+        self.assertEqual(
             self.parse_where('a == b is null'),
-            ("compare", ("path", "a"), "==", ("is_null", ("path", "b")))
+            ("is_null", ("compare", ("path", "a"), "==", ("path", "b")))
+        )
+        self.assertEqual(
+            self.parse_where('a contains "x" is not null'),
+            ("is_not_null", ("contains", ("path", "a"), '"x"'))
+        )
+
+    def test_null_test_binds_tighter_than_not(self):
+        self.assertEqual(
+            self.parse_where('not a is null and b'),
+            ("and_", ("not_", ("is_null", ("path", "a"))), ("path", "b"))
         )
 
     def test_membership_operators(self):
