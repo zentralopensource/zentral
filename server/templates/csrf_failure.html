@@ -1,0 +1,8 @@
+{% extends 'base_error.html' %}
+
+{% block content %}
+<p class="display-1">403</p>
+<p class="fs-3">Page out of date</p>
+<p>This page was opened before your last login, or your session expired. The form was not submitted.</p>
+<a class="btn btn-primary" href="{{ next_url }}">{{ action }}</a>
+{% endblock %}

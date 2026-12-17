@@ -130,6 +130,7 @@ if "SESSION_EXPIRE_AT_BROWSER_CLOSE" in django_zentral_settings:
 # CSRF*
 CSRF_COOKIE_SECURE = True
 CSRF_COOKIE_SAMESITE = "Strict"
+CSRF_FAILURE_VIEW = "zentral.utils.views.csrf_failure"
 if "CSRF_TRUSTED_ORIGINS" in django_zentral_settings:
     CSRF_TRUSTED_ORIGINS = django_zentral_settings["CSRF_TRUSTED_ORIGINS"]
 

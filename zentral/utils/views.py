@@ -1,9 +1,14 @@
 import json
+from urllib.parse import urlencode
 
+from django.conf import settings
+from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth.mixins import AccessMixin
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404, HttpResponseServerError
+from django.shortcuts import render, resolve_url
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.defaults import server_error as django_server_error
 from django.views.generic import CreateView, DeleteView, ListView, UpdateView
 
@@ -152,6 +157,28 @@ def server_error(request, *args, **kwargs):
             content_type=json_content_type
         )
     return django_server_error(request)
+
+
+def csrf_failure(request, reason=""):
+    # Django has already logged the reason. The token reasons all start with "CSRF ": a page opened before the last
+    # login, or before a new CSRF cookie. The other reasons are Origin and Referer failures.
+    if not reason.startswith("CSRF "):
+        return render(request, "403.html", status=403)
+    referer = request.headers.get("Referer")
+    if referer and url_has_allowed_host_and_scheme(
+        url=referer,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        next_url = referer
+        action = "Reload the page"
+    else:
+        next_url = resolve_url(settings.LOGIN_REDIRECT_URL)
+        action = "Go to the home page"
+    if not request.user.is_authenticated:
+        next_url = "{}?{}".format(resolve_url(settings.LOGIN_URL), urlencode({REDIRECT_FIELD_NAME: next_url}))
+        action = "Log in"
+    return render(request, "csrf_failure.html", {"next_url": next_url, "action": action}, status=403)
 
 
 def has_local_login(request):
