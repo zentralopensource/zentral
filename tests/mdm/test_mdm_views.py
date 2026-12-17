@@ -25,7 +25,7 @@ from realms.models import RealmGroup, RealmUserGroupMembership
 
 from zentral.contrib.inventory.models import MachineTag, MetaBusinessUnit, Tag
 from zentral.contrib.mdm.apps_books import get_otf_association_cache_key
-from zentral.contrib.mdm.artifacts import Target, update_blueprint_serialized_artifacts
+from zentral.contrib.mdm.artifacts import DEVICE_LOCK_PIN_CLEAR_DELAY, Target, update_blueprint_serialized_artifacts
 from zentral.contrib.mdm.cert_issuer_backends.static_challenge import StaticChallenge
 from zentral.contrib.mdm.commands import (
     CustomCommand,
@@ -3440,7 +3440,7 @@ class MDMViewsTestCase(TestCase):
         response = self._put(reverse("mdm_public:connect"), payload, session)
         self.assertEqual(response.status_code, 401)
 
-    def test_process_set_device_lock_and_clear(self, post_event):
+    def test_process_set_device_lock_and_clear_after_delay(self, post_event):
         session, udid, serial_number = force_dep_enrollment_session(
             self.mbu, authenticated=True, completed=True
         )
@@ -3475,8 +3475,22 @@ class MDMViewsTestCase(TestCase):
         enrolled_device.refresh_from_db()
         self.assertEqual(enrolled_device.get_device_lock_pin(), "123456")
 
-        # reset device lock pin by calling the connect endpoint
+        # Idle right after the ack, before the Mac reboots into the lock screen
         payload = {"UDID": udid, "Status": "Idle"}
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._put(reverse("mdm_public:connect"), payload, session)
+        self.assertEqual(response.status_code, 200)
+        enrolled_device.refresh_from_db()
+        self.assertEqual(enrolled_device.get_device_lock_pin(), "123456")
+        self.assertIsNotNone(enrolled_device.device_lock_pin_updated_at)
+        self.assertFalse(any(isinstance(call_args.args[0], DeviceLockPinClearedEvent)
+                             for call_args in post_event.call_args_list))
+
+        # Idle after the delay, the Mac was unlocked
+        EnrolledDevice.objects.filter(pk=enrolled_device.pk).update(
+            device_lock_pin_updated_at=naive_utcnow() - DEVICE_LOCK_PIN_CLEAR_DELAY - timedelta(minutes=1)
+        )
+        post_event.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             response = self._put(reverse("mdm_public:connect"), payload, session)
         self.assertEqual(response.status_code, 200)
@@ -3485,10 +3499,10 @@ class MDMViewsTestCase(TestCase):
         self.assertIsNone(enrolled_device.device_lock_pin_updated_at)
 
         # event
-        events = list(call_args.args[0] for call_args in post_event.call_args_list)
-        self.assertEqual(len(events), 3)
-        event = events[2]
-        self.assertIsInstance(event, DeviceLockPinClearedEvent)
+        events = [call_args.args[0] for call_args in post_event.call_args_list
+                  if isinstance(call_args.args[0], DeviceLockPinClearedEvent)]
+        self.assertEqual(len(events), 1)
+        event = events[0]
         self.assertEqual(event.payload, {})
         metadata = event.metadata.serialize()
         self.assertEqual(
