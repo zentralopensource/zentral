@@ -51,6 +51,9 @@ from .models import (
 logger = logging.getLogger("zentral.contrib.mdm.artifacts")
 
 
+DEVICE_LOCK_PIN_CLEAR_DELAY = timedelta(minutes=1)
+
+
 class ForceArtifactInstallError(Exception):
     pass
 
@@ -275,11 +278,16 @@ class Target:
         self.target.last_seen_at = naive_utcnow()
         self.target.save(update_fields=["last_ip", "last_seen_at", "updated_at"])
 
-    def unlock_device_pin(self, request):
-        if not self.enrolled_device.device_lock_pin:
+    def process_idle(self, request):
+        pin_updated_at = self.enrolled_device.device_lock_pin_updated_at
+        if not self.enrolled_device.device_lock_pin or not pin_updated_at:
+            return
+        # A locked Mac cannot reach the MDM server, but it can poll with Idle between the DeviceLock ack
+        # and the reboot into the lock screen. Only a poll well after the ack shows that it was unlocked.
+        if naive_utcnow() - pin_updated_at < DEVICE_LOCK_PIN_CLEAR_DELAY:
             return
         self.enrolled_device.set_device_lock_pin(None)
-        transaction.on_commit(lambda: post_device_lock_pin_clear_event(self, request))
+        transaction.on_commit(lambda: post_device_lock_pin_clear_event(self.enrolled_device, request))
         self.enrolled_device.save(update_fields=["device_lock_pin", "device_lock_pin_updated_at"])
 
     # blueprint filtering method
