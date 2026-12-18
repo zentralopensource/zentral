@@ -817,6 +817,8 @@ An anonymous request to a page of the web console goes to the login page before 
 
 The MDM check-in, the OTA enrollment and the DEP web enrollment endpoints refuse a malformed request with a 4xx error now, and not with a 500 error. A signature with no signer, with a signer that matches no certificate, or with a signer that is identified by its subject key identifier, is refused as a signature that is not valid. Before, the first one was read as a verified signature with no certificate, and the other two gave an error. The DEP web enrollment custom views and profile answer 404 to a request without an enrollment in the session.
 
+Fixed the payload and declaration identifiers when `api.fqdn` has a port: Zentral reversed the port with the host name, and `mdm.example.test:8443` gave identifiers starting with `test:8443.example.mdm`. The port is left out now. A deployment without a port in `api.fqdn` keeps the same identifiers. A deployment with a port gets new ones: the devices replace the declarations at the next synchronization, but a profile installed before the update is not replaced or removed by Zentral anymore, and has to be removed from the device.
+
 
 ## 2026.5
 

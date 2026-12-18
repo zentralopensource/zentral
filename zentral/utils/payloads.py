@@ -14,7 +14,7 @@ def generate_payload_uuid():
 
 
 def get_payload_identifier(*suffixes):
-    items = settings["api"]["fqdn"].split(".")
+    items = settings["api"]["fqdn"].split(":")[0].split(".")
     items.reverse()
     for suffix in suffixes:
         if not isinstance(suffix, str):
