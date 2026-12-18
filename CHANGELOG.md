@@ -24,6 +24,8 @@ Zentral emits a `zentral_password_reset_request` event for each password reset r
 
 An event of a machine has the meta business units of the machine in its linked objects now, under the `meta_business_unit` key. This is the key of the audit events of a meta business unit, so one search finds the events of the machines in a unit and the events about the unit. Zentral adds them in the enrich worker, before the probe matching, and to the incident events of the event too. The events stored before the update do not have them.
 
+A form submitted from a page that is out of date shows a "Page out of date" page now, with a link that reloads the page, or that goes to the login page when the session has expired. The page was opened before the last login, which changes the CSRF token, or before a new CSRF cookie. Before, Django's "CSRF verification failed" page was shown. The form is still not submitted.
+
 
 Several Zentral deployments can share a Google Cloud project now. The `google_pubsub` queues backend has two new options: `subscription_id_prefix`, the prefix of the IDs of the subscriptions of the deployment, and `subscription_tags`, the tags (`{"tagKeys/…": "tagValues/…"}`) of the subscriptions Zentral creates, so that IAM conditions on the tags can give each deployment access to its own subscriptions only. When a subscription exists, or when Zentral is not allowed to create it because it was created by someone else (Terraform, for example), Zentral verifies that its topic is the topic of the worker, and stops if it is not. Zentral does not change the ack deadline of a subscription it is not allowed to create: it logs an error when the deadline is not the one of the worker.
 
