@@ -51,7 +51,7 @@ from .models import (
 logger = logging.getLogger("zentral.contrib.mdm.artifacts")
 
 
-DEVICE_LOCK_PIN_CLEAR_DELAY = timedelta(minutes=2)
+DEVICE_LOCK_PIN_CLEAR_DELAY = timedelta(minutes=1)
 
 
 class ForceArtifactInstallError(Exception):
