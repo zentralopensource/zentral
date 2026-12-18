@@ -543,8 +543,8 @@ class ConnectView(MDMView):
             command = get_command(self.channel, command_uuid)
             if command:
                 command.process_response(self.payload, self.enrollment_session, self.meta_business_unit)
-        else:
-            self.target.unlock_device_pin(self.request)
+        elif request_status == RequestStatus.IDLE:
+            self.target.process_idle(self.request)
 
         # update last ip & last seen at
         self.target.update_last_info(self.request)

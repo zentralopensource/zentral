@@ -3490,6 +3490,14 @@ class MDMViewsTestCase(TestCase):
         EnrolledDevice.objects.filter(pk=enrolled_device.pk).update(
             device_lock_pin_updated_at=naive_utcnow() - DEVICE_LOCK_PIN_CLEAR_DELAY - timedelta(minutes=1)
         )
+
+        # only an Idle clears the PIN, not another status without a command UUID
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._put(reverse("mdm_public:connect"), {"UDID": udid, "Status": "NotNow"}, session)
+        self.assertEqual(response.status_code, 200)
+        enrolled_device.refresh_from_db()
+        self.assertEqual(enrolled_device.get_device_lock_pin(), "123456")
+
         post_event.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             response = self._put(reverse("mdm_public:connect"), payload, session)

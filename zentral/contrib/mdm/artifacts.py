@@ -278,12 +278,12 @@ class Target:
         self.target.last_seen_at = naive_utcnow()
         self.target.save(update_fields=["last_ip", "last_seen_at", "updated_at"])
 
-    def unlock_device_pin(self, request):
+    def process_idle(self, request):
         pin_updated_at = self.enrolled_device.device_lock_pin_updated_at
         if not self.enrolled_device.device_lock_pin or not pin_updated_at:
             return
-        # A Mac can poll with Idle between the DeviceLock ack and the reboot into the lock screen.
-        # Only a poll well after the ack shows that the device was unlocked.
+        # A locked Mac cannot reach the MDM server, but it can poll with Idle between the DeviceLock ack
+        # and the reboot into the lock screen. Only a poll well after the ack shows that it was unlocked.
         if naive_utcnow() - pin_updated_at < DEVICE_LOCK_PIN_CLEAR_DELAY:
             return
         self.enrolled_device.set_device_lock_pin(None)
