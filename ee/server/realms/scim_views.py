@@ -1,10 +1,9 @@
 import datetime
 import logging
 import re
-from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse
 from django.urls import reverse
-from rest_framework.exceptions import NotFound, ParseError, UnsupportedMediaType
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
@@ -119,8 +118,9 @@ class SCIMView(APIView):
     def get_request_data(self):
         try:
             data = self.request.data
-        except (ParseError, RequestDataTooBig, UnsupportedMediaType):
-            # the view did not read this body, or refused it: the event does not change the response
+        except Exception:
+            # the view did not read this body, or refused it: the event does not change the response.
+            # Not only the parser errors: a deeply nested body raises a RecursionError, a disconnect an OSError
             return {}
         return data if isinstance(data, dict) else {}
 

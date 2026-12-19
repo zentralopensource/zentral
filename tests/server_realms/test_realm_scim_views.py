@@ -3051,6 +3051,21 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(events[0].payload["status_code"], 403)
         self.assertNotIn("input", events[0].payload)
 
+    def test_policy_refused_deeply_nested_body_request_event(self):
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        # the parser raises a RecursionError, not a ParseError.
+        # Python 3.14 raises it only when the C stack is full: 20000 levels parse
+        body = "[" * 1_000_000 + "]" * 1_000_000
+        with self.assertLogs("zentral.pbac.utils", "WARNING"), \
+             patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+            response = self.client.post(url, body, content_type="application/scim+json",
+                                        HTTP_AUTHORIZATION=f"Bearer {self.api_token}")
+        self.assertEqual(response.status_code, 403)
+        events = self._posted_request_events(post_event)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["status_code"], 403)
+        self.assertNotIn("input", events[0].payload)
+
     def test_unsupported_media_type_request_event(self):
         _, realm_user = force_realm_user(realm=self.realm)
         self.set_provision_realm()
