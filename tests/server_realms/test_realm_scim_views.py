@@ -2534,7 +2534,8 @@ class RealmViewsTestCase(TestCase, LoginCase):
         return [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], SCIMRequestEvent)]
 
     def _request_events(self, method, *args, **kwargs):
-        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.captureOnCommitCallbacks(execute=True):
             response = getattr(self, method)(*args, **kwargs)
         return response, self._posted_request_events(post_event)
 
@@ -3097,6 +3098,21 @@ class RealmViewsTestCase(TestCase, LoginCase):
              "error": {"detail": 'Method "DELETE" not allowed.'}},
             {"realms_realm": [str(self.realm.pk)]},
         )
+
+    def test_success_request_event_after_commit(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+            with self.captureOnCommitCallbacks() as callbacks:
+                response = self.post(url, self._user_data())
+            self.assertEqual(response.status_code, 201)
+            # the commit can fail
+            self.assertEqual(self._posted_request_events(post_event), [])
+            for callback in callbacks:
+                callback()
+        events = self._posted_request_events(post_event)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["status_code"], 201)
 
     def test_unauthorized_no_request_event(self):
         url = reverse("realms_public:scim_users", args=(self.realm.pk,))

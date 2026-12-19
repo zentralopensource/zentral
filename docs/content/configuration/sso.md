@@ -127,7 +127,7 @@ Each SCIM write emits `zentral_audit` events. The request of each event shows th
 
 Each SCIM request with a valid token emits one `zentral_scim_request` event. This includes the reads, the writes, and the requests that fail: a refusal (`403`), an unknown realm or resource (`404`), an invalid request (`400`), a conflict (`409`), a body that is too large (`413`) and an error in Zentral (`500`). Use these events to see what the IdP sent, and what Zentral answered.
 
-Zentral emits the event at once, also when the changes of the request are rolled back. The `zentral_audit` events come after the commit only. The request of the event shows the service account of the IdP, the IP address, the user agent, the method and the path. The event links to the Realm, and to the Realm User or the Realm Group of the request, with the keys of their audit events.
+Zentral emits the event of a failure at once, also when the changes of the request are rolled back. The event of a success comes after the commit, like the `zentral_audit` events. If the commit fails, the IdP gets a `500`, and Zentral emits no event. The request of the event shows the service account of the IdP, the IP address, the user agent, the method and the path. The event links to the Realm, and to the Realm User or the Realm Group of the request, with the keys of their audit events.
 
 The event does not contain the request body, because the IdP can send passwords. The event has these attributes:
 

@@ -2,6 +2,7 @@ import datetime
 import logging
 import re
 from django.core.exceptions import BadRequest, RequestDataTooBig, SuspiciousOperation
+from django.db import transaction
 from django.http import HttpResponse
 from django.http.multipartparser import MultiPartParserError
 from django.urls import reverse
@@ -223,7 +224,13 @@ class SCIMView(APIView):
         if resource_pk:
             objects[linked_objects_key(self.model_class)] = [(str(resource_pk),)]
         metadata = EventMetadata(request=EventRequest.build_from_request(self.request), objects=objects)
-        SCIMRequestEvent(metadata, payload).post()
+        event = SCIMRequestEvent(metadata, payload)
+        if status.is_success(status_code):
+            # the changes are saved only at the commit, and the commit can fail
+            transaction.on_commit(event.post)
+        else:
+            # a failure rolls back the transaction, and its on_commit callbacks
+            event.post()
 
     def get_realm(self):
         try:
