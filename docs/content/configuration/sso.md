@@ -116,7 +116,9 @@ Each SCIM write emits `zentral_audit` events. The request of each event shows th
 | Change of a Zentral user | `updated` for the Zentral user. The event shows `is_active`, so you can find the deactivations. |
 
 * A write that changes many members emits one event for each member.
-* An update emits an event also when it changes no attribute: SCIM saves the Realm User or the Realm Group each time.
+* An update emits an event also when it changes no attribute: SCIM saves the Realm User or the Realm Group each time. The exception is a `PATCH` of a Realm Group: see the next item.
+* A `PATCH` of a Realm Group emits an `updated` event for the Realm Group only when it changes the display name or the external ID, or when it puts a console group under SCIM. A `PATCH` that changes only the members emits only the events of the members. A `PATCH` that changes nothing emits no event. Entra ID sends a `PATCH` for each member, and sends the same members again: without this rule, each of these requests would emit an identical event of the Realm Group.
+* Apart from this, a `PATCH` emits the same events as a `PUT` that makes the same change.
 * The IdP can delete a Realm Group without removing its members first. Zentral emits the events of the members and of the child groups also then.
 * The deletion of a Realm Group also deletes its mappings. These deletions do not emit an event each.
 * A request that Zentral refuses emits no event.
@@ -174,7 +176,8 @@ Holding a Role is not holding its access. A `forbid` on a Role, a policy that na
 
 ## SSO Setup Guides
 
- * [Entra ID](entra_id_saml.md)
+ * [Entra ID SAML](entra_id_saml.md)
+ * [Entra ID SCIM](entra_id_scim.md)
  * [Google Workspace](google_saml.md)
  * [Okta SAML](okta_saml.md)
  * [Okta SCIM](okta_scim.md)

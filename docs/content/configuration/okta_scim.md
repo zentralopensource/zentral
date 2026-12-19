@@ -26,7 +26,7 @@ A superuser does these steps, logged in without a realm:
 
 ### Policy
 
-The SCIM endpoints check one action, `Realms::Action::"provisionRealm"`, on the realm of the SCIM URL. This action gives all the SCIM operations: read, create and update the realm users, and read, create, update and delete the realm groups and their members.
+The SCIM endpoints check one action, `Realms::Action::"provisionRealm"`, on the realm of the SCIM URL. This action gives all the SCIM operations: read, create, update and delete the realm users and the realm groups, and set the members of the realm groups.
 
 - The realm user and realm group write actions, for example `Realms::Action::"updateRealmGroup"`, are deprecated and give nothing: no access to the SCIM endpoints, and no access to the console pages, where a superuser makes these writes.
 - `provisionRealm` is in no action group. A policy that gives `Action::"GlobalAdminActions"` does not give it. A policy with a bare `action` gives it.

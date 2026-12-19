@@ -4,8 +4,9 @@ from unittest.mock import patch
 import uuid
 
 from django.contrib.auth.models import Group
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import get_random_string
@@ -2319,6 +2320,124 @@ class RealmViewsTestCase(TestCase, LoginCase):
                                  self._membership_objects(removed_membership),
                                  removed_membership_prev_value)
 
+    def test_update_user_patch_audit_events(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        realm_user_prev_value = realm_user.serialize_for_event()
+        user = force_user(username=realm_user.username, active=True, remote=True)
+        user_prev_value = user.serialize_for_event()
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "patch", reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op({"op": "Replace", "path": "name.familyName", "value": "Young"},
+                           {"op": "Replace", "path": "active", "value": "False"})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(events), 2)
+        realm_user.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", realm_user, {"realm_user": [str(realm_user.pk)]},
+                                 realm_user_prev_value)
+        self.assertTrue(realm_user_prev_value["scim_active"])
+        self.assertFalse(events[0].payload["object"]["new_value"]["scim_active"])
+        user.refresh_from_db()
+        self._assert_audit_event(events[1], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
+        self.assertEqual(events[1].payload["object"]["new_value"]["last_name"], "Young")
+        self.assertFalse(events[1].payload["object"]["new_value"]["is_active"])
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        group_updated_at = group.updated_at
+        child_group = force_realm_group(realm=self.realm)
+        child_group_prev_value = child_group.serialize_for_event()
+        _, removed_realm_user = force_realm_user(realm=self.realm, group=group)
+        removed_membership = RealmUserGroupMembership.objects.get(user=removed_realm_user, group=group)
+        removed_membership_prev_value = removed_membership.serialize_for_event()
+        force_realm_user(realm=self.realm, group=group)
+        _, added_realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "patch", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op(
+                {"op": "Add", "path": "members",
+                 "value": [{"value": str(added_realm_user.pk)}, {"value": str(child_group.pk)}]},
+                {"op": "Remove", "path": "members", "value": [{"value": str(removed_realm_user.pk)}]},
+            )
+        )
+        self.assertEqual(response.status_code, 204)
+        # the PATCH changes only the members: no event of the group
+        self.assertEqual(len(events), 3)
+        group.refresh_from_db()
+        self.assertEqual(group.updated_at, group_updated_at)
+        child_group.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", child_group, {"realms_realm_group": [str(child_group.pk)]},
+                                 child_group_prev_value)
+        self.assertEqual(events[0].payload["object"]["new_value"]["parent"]["pk"], str(group.pk))
+        added_membership = RealmUserGroupMembership.objects.get(user=added_realm_user, group=group)
+        self._assert_audit_event(events[1], "created", added_membership, self._membership_objects(added_membership))
+        self._assert_audit_event(events[2], "deleted", removed_membership,
+                                 self._membership_objects(removed_membership),
+                                 removed_membership_prev_value)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_rename_audit_event(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        group_prev_value = group.serialize_for_event()
+        force_realm_user(realm=self.realm, group=group)
+        display_name = get_random_string(12)
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "patch", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op({"op": "Replace", "path": "displayName", "value": display_name})
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(len(events), 1)
+        group.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", group, {"realms_realm_group": [str(group.pk)]},
+                                 group_prev_value)
+        self.assertEqual(events[0].payload["object"]["new_value"]["display_name"], display_name)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_remove_all_members_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        child_group = force_realm_group(realm=self.realm, parent=group)
+        child_group_prev_value = child_group.serialize_for_event()
+        _, realm_user = force_realm_user(realm=self.realm, group=group)
+        membership = RealmUserGroupMembership.objects.get(user=realm_user, group=group)
+        membership_prev_value = membership.serialize_for_event()
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "patch", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op({"op": "Remove", "path": "members"})
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(len(events), 2)
+        child_group.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", child_group, {"realms_realm_group": [str(child_group.pk)]},
+                                 child_group_prev_value)
+        self.assertIsNone(events[0].payload["object"]["new_value"]["parent"])
+        self._assert_audit_event(events[1], "deleted", membership, self._membership_objects(membership),
+                                 membership_prev_value)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_no_change_no_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        group_updated_at = group.updated_at
+        _, realm_user = force_realm_user(realm=self.realm, group=group)
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "patch", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op({"op": "Add", "path": "members", "value": [{"value": str(realm_user.pk)}]},
+                           {"op": "Replace", "path": "displayName", "value": group.display_name})
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(events, [])
+        group.refresh_from_db()
+        self.assertEqual(group.updated_at, group_updated_at)
+        self.assertEqual(list(group.realmuser_set.all()), [realm_user])
+        update_realm_tags.assert_not_called()
+
     @patch("zentral.contrib.mdm.inventory.update_realm_tags")
     def test_group_delete_audit_events(self, update_realm_tags):
         group = force_realm_group(realm=self.realm)
@@ -2347,6 +2466,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
 
     def test_no_audit_events(self):
         _, realm_user = force_realm_user(realm=self.realm)
+        _, other_realm_user = force_realm_user(realm=self.realm)
         group = force_realm_group(realm=self.realm)
         user_url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
         group_url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
@@ -2354,11 +2474,14 @@ class RealmViewsTestCase(TestCase, LoginCase):
         groups_url = reverse("realms_public:scim_groups", args=(self.realm.pk,))
         group_data = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
                       "displayName": get_random_string(12)}
+        patch_data = self._patch_op({"op": "Replace", "path": "externalId", "value": get_random_string(12)})
         for method, url, data in (("post", users_url, self._user_data()),
                                   ("put", user_url, self._user_data()),
+                                  ("patch", user_url, patch_data),
                                   ("delete", user_url, None),
                                   ("post", groups_url, group_data),
                                   ("put", group_url, group_data),
+                                  ("patch", group_url, patch_data),
                                   ("delete", group_url, None)):
             with self.subTest(method=method, url=url):
                 with self.assertLogs("zentral.pbac.utils", "WARNING"):
@@ -2370,10 +2493,16 @@ class RealmViewsTestCase(TestCase, LoginCase):
             ("post", users_url, {"userName": get_random_string(12)}, 400),
             ("post", users_url, self._user_data(username=realm_user.username), 409),
             ("put", user_url, {"userName": get_random_string(12)}, 400),
+            ("patch", user_url, {"Operations": []}, 400),
+            ("patch", user_url, self._patch_op({"op": "Replace", "path": "userName",
+                                                "value": other_realm_user.username}), 409),
+            ("patch", reverse("realms_public:scim_user", args=(self.realm.pk, uuid.uuid4())), patch_data, 404),
             ("post", groups_url, {"displayName": get_random_string(12)}, 400),
             ("post", groups_url, group_data | {"displayName": group.display_name}, 409),
             ("delete", reverse("realms_public:scim_user", args=(self.realm.pk, uuid.uuid4())), None, 404),
             ("put", group_url, {"displayName": get_random_string(12)}, 400),
+            ("patch", group_url, {"Operations": []}, 400),
+            ("patch", reverse("realms_public:scim_group", args=(self.realm.pk, uuid.uuid4())), patch_data, 404),
             ("delete", reverse("realms_public:scim_group", args=(self.realm.pk, uuid.uuid4())), None, 404),
         ):
             with self.subTest(method=method, url=url, status_code=status_code):
@@ -2736,3 +2865,496 @@ class RealmViewsTestCase(TestCase, LoginCase):
                             {"excludedAttributes": "displayName, Members"})
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("members", response.json())
+
+    # update user patch
+
+    def _patch_op(self, *operations):
+        return {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": list(operations)}
+
+    def test_update_user_patch_unauthorized(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              {}, include_token=False)
+        self.assertEqual(response.status_code, 401)
+
+    def test_update_user_patch_permission_denied(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_permissions(*LEGACY_REALM_PERMS)
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "active", "value": "False"}))
+        self.assertEqual(response.status_code, 403)
+        realm_user.refresh_from_db()
+        self.assertTrue(realm_user.scim_active)
+
+    def test_update_user_patch_not_found(self):
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, uuid.uuid4())),
+                              self._patch_op({"op": "Replace", "path": "active", "value": "False"}))
+        self.assertEqual(response.status_code, 404)
+
+    def test_update_user_patch_entra(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        scim_updated_at = realm_user.scim_updated_at
+        user_to_update = force_user(username=realm_user.username, active=True, remote=True)
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        username = get_random_string(12)
+        email = f"{username}@zentral.com"
+        family_name = get_random_string(12)
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op(
+                {"op": "Replace", "path": 'emails[type eq "work"].value', "value": email},
+                {"op": "Replace", "path": "name.familyName", "value": family_name},
+                {"op": "Replace", "path": "userName", "value": username},
+                {"op": "Replace", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber",
+                 "value": "1234"},
+                {"op": "Add", "path": "title", "value": "Boss"},
+                {"op": "Add", "path": 'addresses[type eq "work"].locality', "value": "Paris"},
+                {"op": "Replace", "path": "active", "value": "False"},
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(
+            response.json(),
+            {'active': False,
+             'displayName': f'{realm_user.first_name} {family_name}',
+             'emails': [{'primary': True,
+                         'type': 'work',
+                         'value': email}],
+             'groups': [],
+             'externalId': realm_user.scim_external_id,
+             'id': str(realm_user.pk),
+             'meta': {'created': self.serialize_datetime(realm_user.created_at),
+                      'last_modified': self.serialize_datetime(realm_user.updated_at),
+                      'location': f'https://zentral/public/realms/{self.realm.pk}/scim/v2/Users/{realm_user.pk}',
+                      'resourceType': 'User'},
+             'name': {'familyName': family_name,
+                      'formatted': f'{realm_user.first_name} {family_name}',
+                      'givenName': realm_user.first_name},
+             'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
+             'userName': username}
+        )
+        self.assertEqual(realm_user.email, email)
+        self.assertEqual(realm_user.full_name, "")
+        self.assertFalse(realm_user.scim_active)
+        self.assertTrue(scim_updated_at < realm_user.scim_updated_at)
+        user_to_update.refresh_from_db()
+        self.assertEqual(user_to_update.username, username)
+        self.assertEqual(user_to_update.email, email)
+        self.assertEqual(user_to_update.last_name, family_name)
+        self.assertFalse(user_to_update.is_active)
+
+    def test_update_user_patch_entra_aadoptscim062020(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op(
+                {"op": "replace",
+                 "value": {"displayName": "Trois Quatre",
+                           "name.givenName": "Trois",
+                           "name.familyName": "Quatre",
+                           "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber": "1234"}},
+                {"op": "replace", "path": "active", "value": False},
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.full_name, "Trois Quatre")
+        self.assertEqual(realm_user.first_name, "Trois")
+        self.assertEqual(realm_user.last_name, "Quatre")
+        self.assertFalse(realm_user.scim_active)
+
+    def test_update_user_patch_okta_deactivation(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "replace", "value": {"active": False}}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertFalse(realm_user.scim_active)
+        self.assertEqual(realm_user.realmemail_set.count(), 1)
+
+    def test_update_user_patch_display_name_kept(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        realm_user.full_name = "Un Deux"
+        realm_user.save()
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "name.givenName", "value": "Trois"},
+                                             {"op": "Replace", "path": "name.formatted", "value": "Trois Deux"}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.first_name, "Trois")
+        self.assertEqual(realm_user.full_name, "Un Deux")
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "displayName", "value": "Quatre"}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.full_name, "Quatre")
+
+    def test_update_user_patch_remove_names(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Remove", "path": "name.givenName"},
+                                             {"op": "Remove", "path": "name.familyName"}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.first_name, "")
+        self.assertEqual(realm_user.last_name, "")
+
+    def test_update_user_patch_attribute_name_case(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        realm_user.first_name = ""
+        realm_user.save()
+        first_name = get_random_string(12)
+        self.set_provision_realm()
+        # RFC 7644: the attribute names are case insensitive. The stored user has no givenName
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Add", "path": "Name.GivenName", "value": first_name}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.first_name, first_name)
+
+    def test_update_user_patch_remove_name(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Remove", "path": "name"}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.first_name, "")
+        self.assertEqual(realm_user.last_name, "")
+        self.assertEqual(response.json()["name"], {"formatted": realm_user.username})
+
+    def test_update_user_patch_remove_external_id(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.assertIsNotNone(realm_user.scim_external_id)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Remove", "path": "externalId"}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.scim_external_id)
+        self.assertIsNone(response.json()["externalId"])
+
+    def test_update_user_patch_remove_work_email(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Remove", "path": 'emails[type eq "work"].value'}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.email, "")
+        self.assertEqual(realm_user.realmemail_set.count(), 0)
+        self.assertEqual(response.json()["emails"], [])
+
+    def test_update_user_patch_first_work_email(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.assertEqual(realm_user.realmemail_set.count(), 0)
+        email = f"{get_random_string(12)}@zentral.com"
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Add", "path": 'emails[type eq "work"].value', "value": email}))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.email, email)
+        realm_email = realm_user.realmemail_set.get()
+        self.assertEqual((realm_email.type, realm_email.email, realm_email.primary), ("work", email, False))
+
+    def test_update_user_patch_email_attributes(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        email = realm_user.email
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op({"op": "Replace", "path": f'emails[value eq "{email}"]',
+                            "value": {"primary": False, "type": "home"}})
+        )
+        self.assertEqual(response.status_code, 200)
+        realm_email = realm_user.realmemail_set.get()
+        self.assertEqual((realm_email.email, realm_email.primary, realm_email.type), (email, False, "home"))
+
+    def test_update_user_patch_replace_without_value(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "emails"}))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidValue")
+        self.assertEqual(realm_user.realmemail_set.count(), 1)
+
+    def test_update_user_patch_unhashable_email_value(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                                  self._patch_op({"op": "Add", "path": "emails",
+                                                  "value": [{"type": "home", "value": {"un": "deux"}}]}))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidValue")
+        self.assertEqual(realm_user.realmemail_set.count(), 1)
+
+    def test_update_user_patch_enterprise_schema(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op(
+                {"op": "Add", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User",
+                 "value": {"department": "IT", "manager": {"value": "26118915-6090-4610-87e4-49d8ca9f808d"}}},
+                {"op": "Replace",
+                 "value": {"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"employeeNumber": "1"},
+                           "active": False}},
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertFalse(realm_user.scim_active)
+
+    def test_update_user_patch_entra_manager_forms(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        self.set_provision_realm()
+        for manager in ("26118915-6090-4610-87e4-49d8ca9f808d",
+                        [{"$ref": None, "value": "26118915-6090-4610-87e4-49d8ca9f808d"}]):
+            response = self.patch(
+                reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                self._patch_op({"op": "Add",
+                                "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager",
+                                "value": manager})
+            )
+            self.assertEqual(response.status_code, 200)
+
+    def test_update_user_patch_invalid_request(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              {"Operations": [{"op": "Replace", "path": "active", "value": False}]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(),
+            {'detail': 'Missing PatchOp schema.',
+             'schemas': ['urn:ietf:params:scim:api:messages:2.0:Error'],
+             'scimType': 'invalidSyntax',
+             'status': 400}
+        )
+
+    def test_update_user_patch_invalid_value(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                                  self._patch_op({"op": "Remove", "path": "userName"}))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(),
+            {'detail': 'Invalid input.',
+             'schemas': ['urn:ietf:params:scim:api:messages:2.0:Error'],
+             'scimType': 'invalidValue',
+             'status': 400}
+        )
+
+    def test_update_user_patch_username_conflict(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        _, other_realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "userName",
+                                              "value": other_realm_user.username}))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["scimType"], "uniqueness")
+
+    def test_update_user_patch_local_user_credentials(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user_to_update = force_user(email=realm_user.email, active=True)
+        username = user_to_update.username
+        email = user_to_update.email
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+            self._patch_op({"op": "Replace", "path": "userName", "value": get_random_string(12)},
+                           {"op": "Add", "path": 'emails[type eq "work"].value',
+                            "value": f"{get_random_string(12)}@zentral.com"},
+                           {"op": "Replace", "path": "active", "value": "False"})
+        )
+        self.assertEqual(response.status_code, 200)
+        user_to_update.refresh_from_db()
+        self.assertEqual(user_to_update.username, username)
+        self.assertEqual(user_to_update.email, email)
+        self.assertFalse(user_to_update.is_active)
+
+    # update group patch
+
+    def test_update_group_patch_unauthorized(self):
+        group = force_realm_group(realm=self.realm)
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              {}, include_token=False)
+        self.assertEqual(response.status_code, 401)
+
+    def test_update_group_patch_permission_denied(self):
+        group = force_realm_group(realm=self.realm)
+        display_name = group.display_name
+        self.set_permissions(*LEGACY_REALM_PERMS)
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Replace", "path": "displayName", "value": "yolo"}))
+        self.assertEqual(response.status_code, 403)
+        group.refresh_from_db()
+        self.assertEqual(group.display_name, display_name)
+
+    def test_update_group_patch_not_found(self):
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, uuid.uuid4())),
+                              self._patch_op({"op": "Replace", "path": "displayName", "value": "yolo"}))
+        self.assertEqual(response.status_code, 404)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_display_name(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, realm_user = force_realm_user(realm=self.realm, group=group)
+        display_name = get_random_string(12)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Replace", "path": "displayName", "value": display_name}))
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        group.refresh_from_db()
+        self.assertEqual(group.display_name, display_name)
+        self.assertEqual(list(group.realmuser_set.all()), [realm_user])
+        update_realm_tags.assert_not_called()
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_okta_rename(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        display_name = get_random_string(12)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "replace", "value": {"id": str(group.pk),
+                                                                         "displayName": display_name}}))
+        self.assertEqual(response.status_code, 204)
+        group.refresh_from_db()
+        self.assertEqual(group.display_name, display_name)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_add_members(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, member = force_realm_user(realm=self.realm, group=group)
+        _, realm_user = force_realm_user(realm=self.realm)
+        child_group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op({"op": "Add", "path": "members", "value": [
+                {"$ref": None, "value": str(realm_user.pk)},
+                {"$ref": None, "value": str(child_group.pk)},
+            ]})
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(set(group.realmuser_set.all()), {member, realm_user})
+        child_group.refresh_from_db()
+        self.assertEqual(child_group.parent, group)
+        self.assertEqual(len(update_realm_tags.call_args_list), 1)
+        args = update_realm_tags.call_args_list[0].args
+        self.assertEqual(args[0], self.realm)
+        self.assertIsInstance(args[1], Request)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_remove_members(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, member = force_realm_user(realm=self.realm, group=group)
+        _, removed_member = force_realm_user(realm=self.realm, group=group)
+        child_group = force_realm_group(realm=self.realm, parent=group)
+        self.set_provision_realm()
+        response = self.patch(
+            reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            self._patch_op(
+                {"op": "Remove", "path": "members", "value": [{"$ref": None, "value": str(removed_member.pk)}]},
+                {"op": "remove", "path": f'members[value eq "{child_group.pk}"]'},
+            )
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(list(group.realmuser_set.all()), [member])
+        child_group.refresh_from_db()
+        self.assertIsNone(child_group.parent)
+        self.assertEqual(len(update_realm_tags.call_args_list), 1)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_remove_all_members(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        force_realm_user(realm=self.realm, group=group)
+        child_group = force_realm_group(realm=self.realm, parent=group)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Remove", "path": "members"}))
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(group.realmuser_set.count(), 0)
+        child_group.refresh_from_db()
+        self.assertIsNone(child_group.parent)
+        self.assertEqual(len(update_realm_tags.call_args_list), 1)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_locks_child_groups(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        force_realm_group(realm=self.realm, parent=group)
+        self.set_provision_realm()
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                                  self._patch_op({"op": "Replace", "path": "displayName",
+                                                  "value": get_random_string(12)}))
+        self.assertEqual(response.status_code, 204)
+        child_group_queries = [query["sql"] for query in ctx.captured_queries
+                               if 'FROM "realms_realmgroup"' in query["sql"] and '"parent_id" =' in query["sql"]]
+        # the first one reads the members of the PATCH
+        self.assertIn("FOR UPDATE", child_group_queries[0])
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_invalid_member(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                                  self._patch_op({"op": "Add", "path": "members", "value": [{"value": "yolo"}]}))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidValue")
+        update_realm_tags.assert_not_called()
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_unhashable_member_value(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, member = force_realm_user(realm=self.realm, group=group)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Remove", "path": "members", "value": [{"value": ["yolo"]}]}))
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(list(group.realmuser_set.all()), [member])
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                                  self._patch_op({"op": "Add", "path": "members", "value": [{"value": {"a": 1}}]}))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidValue")
+        update_realm_tags.assert_not_called()
+
+    def test_update_group_patch_remove_external_id(self):
+        group = force_realm_group(realm=self.realm)
+        self.assertIsNotNone(group.scim_external_id)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Remove", "path": "externalId"}))
+        self.assertEqual(response.status_code, 204)
+        group.refresh_from_db()
+        self.assertIsNone(group.scim_external_id)
+
+    def test_update_group_patch_display_name_conflict(self):
+        group = force_realm_group(realm=self.realm)
+        other_group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                              self._patch_op({"op": "Replace", "path": "displayName",
+                                              "value": other_group.display_name}))
+        self.assertEqual(response.status_code, 409)

@@ -3,6 +3,11 @@ from django.urls import get_resolver
 from rest_framework.views import APIView
 
 
+# SCIM requires PATCH, and Entra ID sends no PUT. These views apply the operations to the stored
+# resource and validate the whole result with the serializer of the PUT.
+SCIM_PATCH_VIEWS = ["realms.scim_views.GroupView", "realms.scim_views.UserView"]
+
+
 def iter_api_view_classes(resolver):
     for pattern in resolver.url_patterns:
         if hasattr(pattern, "url_patterns"):
@@ -14,7 +19,7 @@ def iter_api_view_classes(resolver):
 
 
 class APINoPatchTestCase(SimpleTestCase):
-    """No API endpoint answers a PATCH.
+    """No API endpoint answers a PATCH, except the SCIM endpoints.
 
     The serializers read every declared field, so a partial body is an error and not a partial
     update. The restriction is a class attribute of the audited base classes, and a view that
@@ -33,4 +38,4 @@ class APINoPatchTestCase(SimpleTestCase):
                 with_patch.add(f"{view_class.__module__}.{view_class.__name__}")
         # a walk that resolved no view would assert nothing
         self.assertGreater(checked, 50)
-        self.assertEqual(sorted(with_patch), [])
+        self.assertEqual(sorted(with_patch), SCIM_PATCH_VIEWS)

@@ -18,6 +18,7 @@ from zentral.conf import api_base_url
 from .models import realm_group_members_updated
 from .scim import (CORE_GROUP_SCHEMA, CORE_USER_SCHEMA, ERROR_SCHEMA, LIST_RESPONSE_SCHEMA, RESOURCE_TYPE_SCHEMA,
                    SERVICE_PROVIDER_CONFIG_SCHEMA, SCIMUser, SCIMException, SCIMGroup)
+from .scim_patch import apply_patch_request
 
 
 logger = logging.getLogger("zentral.realms.scim_views")
@@ -121,12 +122,13 @@ class SCIMView(APIView):
 
 class SingleResourceSCIMView(SCIMView):
     serializer = None
+    patch_response_body = True
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         queryset = self.get_queryset()
         if request.method != "GET":
-            # a PUT saves the whole resource: without the lock, it could undo a concurrent DELETE
+            # a PUT or a PATCH saves the whole resource: without the lock, it could undo a concurrent PATCH or DELETE
             queryset = queryset.select_for_update(of=("self",))
         try:
             self.resource = queryset.get(pk=self.kwargs["pk"])
@@ -136,14 +138,26 @@ class SingleResourceSCIMView(SCIMView):
     def get(self, request, *args, **kwargs):
         return self.build_response(self.serialize_resource(self.resource), status=200)
 
-    def put(self, request, *args, **kwargs):
-        serializer = self.serializer(realm=self.realm, resource=self.resource, data=request.data, request=request)
+    def update_resource(self, data, scim_type, patch=False):
+        serializer = self.serializer(realm=self.realm, resource=self.resource, data=data, request=self.request,
+                                     patch=patch)
         if serializer.is_valid():
-            resource = serializer.update()
+            return serializer.update()
+        logger.error("Invalid input for %s update: %s", self.model_class.__name__, serializer.errors)
+        raise SCIMException(detail="Invalid input.", scim_type=scim_type)
+
+    def put(self, request, *args, **kwargs):
+        resource = self.update_resource(request.data, "invalidSyntax")
+        return self.build_response(self.serialize_resource(resource), status=200)
+
+    def patch(self, request, *args, **kwargs):
+        # an implementation choice, not RFC 7644: the operations change get_patch_data(),
+        # and the serializer of the PUT validates and saves the result
+        data = apply_patch_request(self.serializer.get_patch_data(self.resource), request.data)
+        resource = self.update_resource(data, "invalidValue", patch=True)
+        if self.patch_response_body:
             return self.build_response(self.serialize_resource(resource), status=200)
-        else:
-            logger.error("Invalid input for %s update: %s", self.model_class.__name__, serializer.errors)
-        raise SCIMException(detail="Invalid input.", scim_type="invalidSyntax")
+        return HttpResponse(status=204)
 
 
 class MultipleResourcesSCIMView(SCIMView):
@@ -411,6 +425,9 @@ class GroupsView(GroupMixin, MultipleResourcesSCIMView):
 
 
 class GroupView(GroupMixin, SingleResourceSCIMView):
+    # Entra ID expects a 204
+    patch_response_body = False
+
     def delete(self, request, *args, **kwargs):
         self.serializer(realm=self.realm, resource=self.resource, request=request).delete()
         realm_group_members_updated.send_robust(self.__class__, realm=self.realm, request=request)

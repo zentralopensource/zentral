@@ -18,6 +18,7 @@ ENTERPRISE_USER_SCHEMA = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:
 ENTRA_ID_GROUP_SCHEMA = "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"
 ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
 LIST_RESPONSE_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+PATCH_OP_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 RESOURCE_TYPE_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
 SERVICE_PROVIDER_CONFIG_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
 
@@ -64,7 +65,27 @@ class SCIMGroup(serializers.Serializer):
         self.resource = kwargs.pop("resource", None)
         self.realm = kwargs.pop("realm")
         self.request = kwargs.pop("request")
+        # an implementation choice, not RFC 7644: with patch, the data is get_patch_data() after the PATCH operations,
+        # so a missing attribute was removed. In a PUT, a missing attribute can be one the client does not manage:
+        # members and externalId are kept.
+        self.patch = kwargs.pop("patch", False)
         super().__init__(*args, **kwargs)
+
+    @classmethod
+    def get_patch_data(cls, resource):
+        # a concurrent request on another group can move a child group to that group.
+        # Without the lock, this PATCH could move it back
+        members = [{"value": str(pk)}
+                   for pk in cls.locked_groups().filter(parent=resource).values_list("pk", flat=True)]
+        members.extend({"value": str(pk)}
+                       for pk in RealmUserGroupMembership.objects.filter(group=resource)
+                                                                 .values_list("user_id", flat=True))
+        return {
+            "schemas": [CORE_GROUP_SCHEMA],
+            "externalId": resource.scim_external_id,
+            "displayName": resource.display_name,
+            "members": members,
+        }
 
     def validate_schemas(self, value):
         if isinstance(value, list):
@@ -111,7 +132,7 @@ class SCIMGroup(serializers.Serializer):
 
     def update_members(self):
         members_updated = False
-        if "members" in self.validated_data:
+        if self.patch or "members" in self.validated_data:
             pk_list = [member["value"] for member in self.validated_data.get("members", [])]
             realm = self.resource.realm
             groups = self.locked_groups()
@@ -158,11 +179,14 @@ class SCIMGroup(serializers.Serializer):
         prev_value = self.resource.serialize_for_event()
         self.resource.scim_managed = True
         external_id = self.validated_data.get("externalId")
-        if external_id:
+        if external_id or self.patch:
             self.resource.scim_external_id = external_id
         self.resource.display_name = self.validated_data["displayName"]
-        self.resource.save()
-        post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
+        # Entra ID sends a PATCH for each member, and sends the same members again:
+        # a PATCH that leaves the group as it is would fill its audit trail with identical events
+        if not self.patch or self.resource.serialize_for_event() != prev_value:
+            self.resource.save()
+            post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
         self.update_members()
         return self.resource
 
@@ -220,7 +244,35 @@ class SCIMUser(serializers.Serializer):
         self.resource = kwargs.pop("resource", None)
         self.realm = kwargs.pop("realm")
         self.request = kwargs.pop("request")
+        # an implementation choice, not RFC 7644: with patch, the data is get_patch_data() after the PATCH operations,
+        # so a missing attribute was removed. In a PUT, a missing attribute can be one the client does not manage:
+        # name and externalId are kept.
+        self.patch = kwargs.pop("patch", False)
         super().__init__(*args, **kwargs)
+
+    @staticmethod
+    def get_patch_data(resource):
+        # name.formatted and displayName both set the full name: only displayName carries it,
+        # so that a PATCH of displayName is not undone by the stored name.formatted
+        data = {
+            "schemas": [CORE_USER_SCHEMA],
+            "externalId": resource.scim_external_id,
+            "userName": resource.username,
+            "active": resource.scim_active,
+            "name": {},
+            "emails": [
+                {"primary": email.primary, "type": email.type, "value": email.email}
+                for email in resource.realmemail_set.order_by("pk")
+            ],
+        }
+        if resource.full_name:
+            data["displayName"] = resource.full_name
+        for scim_attr, rsrc_attr in (("givenName", "first_name"),
+                                     ("familyName", "last_name")):
+            val = getattr(resource, rsrc_attr)
+            if val:
+                data["name"][scim_attr] = val
+        return data
 
     def to_internal_value(self, data):
         enterprise_user = data.pop(ENTERPRISE_USER_SCHEMA, None)
@@ -367,7 +419,7 @@ class SCIMUser(serializers.Serializer):
         # key attributes
         self.resource.username = self.validated_data["userName"]
         external_id = self.validated_data.get("externalId")
-        if external_id:
+        if external_id or self.patch:
             self.resource.scim_external_id = external_id
         self.resource.scim_active = self.validated_data["active"]
         self.resource.scim_updated_at = timezone.now()
@@ -375,7 +427,9 @@ class SCIMUser(serializers.Serializer):
         # name
         self.resource.full_name = self.get_full_name()
         name = self.validated_data.get("name")
-        if name:
+        if self.patch:
+            name = name or {}
+        if name is not None:
             self.resource.first_name = name.get("givenName") or ""
             self.resource.last_name = name.get("familyName") or ""
 

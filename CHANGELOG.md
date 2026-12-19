@@ -16,6 +16,8 @@ A task that produces several files has a manifest in its result. The download en
 
 A read-only HTTP API is available for the compliance checks. `/api/compliance_checks/compliance_checks/` lists the compliance checks, with the number of machines for each status, and the number of machines with a status from a previous version of the check. `/api/compliance_checks/machine_statuses/` lists the status of each machine for each check, and you can filter it on the serial number of the machine and on the compliance check.
 
+The SCIM endpoints work with Entra ID now. They accept the `PATCH` requests of the users and of the groups. The user lists accept the `externalId eq` filter, and the group lists accept the `externalId eq` filter and the `excludedAttributes=members` parameter. A `PATCH` emits the same `zentral_audit` events as a `PUT`, but a `PATCH` of a group emits an event of the group only when it changes the group: Entra ID sends a `PATCH` for each member, and sends the same members again. See the new Entra ID SCIM guide.
+
 Zentral emits a `zentral_audit` event for each creation and each update of a realm in the console. The event does not contain the realm secrets: its `changed_secrets` attribute lists the keys of the secrets that the change sets, changes or removes.
 
 Zentral emits a `zentral_audit` event for each change in the console of a realm group, of the members of a realm group, of a realm group mapping and of a role mapping. Before, these changes left no trace, and a role mapping gives roles to each member of the realm group.
