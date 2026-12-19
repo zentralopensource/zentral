@@ -408,7 +408,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
                  'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
                  'userName': user.username}
              ],
-             'itemsPerPage': 100,
+             'itemsPerPage': 1,
              'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
              'startIndex': 1,
              'totalResults': 1}
@@ -458,7 +458,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
                  'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
                  'userName': user.username}
              ],
-             'itemsPerPage': 100,
+             'itemsPerPage': 1,
              'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
              'startIndex': 1,
              'totalResults': 1}
@@ -1609,7 +1609,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
                           'resourceType': 'Group'},
                  'schemas': ['urn:ietf:params:scim:schemas:core:2.0:Group']}
              ],
-             'itemsPerPage': 100,
+             'itemsPerPage': 1,
              'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
              'startIndex': 1,
              'totalResults': 1}
@@ -1650,7 +1650,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
                           'resourceType': 'Group'},
                  'schemas': ['urn:ietf:params:scim:schemas:core:2.0:Group']}
              ],
-             'itemsPerPage': 100,
+             'itemsPerPage': 1,
              'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
              'startIndex': 1,
              'totalResults': 1}
@@ -2459,3 +2459,39 @@ class RealmViewsTestCase(TestCase, LoginCase):
         )
         response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)))
         self.assertEqual(response.status_code, 200)
+
+    # pagination
+
+    def test_users_pagination(self):
+        realm_users = [force_realm_user(realm=self.realm)[1] for _ in range(3)]
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"startIndex": 2, "count": 1})
+        self.assertEqual(response.status_code, 200)
+        response_json = response.json()
+        self.assertEqual(response_json["totalResults"], 3)
+        self.assertEqual(response_json["startIndex"], 2)
+        self.assertEqual(response_json["itemsPerPage"], 1)
+        self.assertEqual([r["id"] for r in response_json["Resources"]], [str(realm_users[1].pk)])
+
+    def test_users_pagination_count_zero(self):
+        force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"startIndex": -1, "count": -1})
+        self.assertEqual(response.status_code, 200)
+        response_json = response.json()
+        self.assertEqual(response_json["totalResults"], 1)
+        self.assertEqual(response_json["startIndex"], 1)
+        self.assertEqual(response_json["itemsPerPage"], 0)
+        self.assertEqual(response_json["Resources"], [])
+
+    def test_users_pagination_invalid_params(self):
+        force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"startIndex": "yolo", "count": "fomo"})
+        self.assertEqual(response.status_code, 200)
+        response_json = response.json()
+        self.assertEqual(response_json["startIndex"], 1)
+        self.assertEqual(response_json["itemsPerPage"], 1)

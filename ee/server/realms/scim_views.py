@@ -146,11 +146,11 @@ class MultipleResourcesSCIMView(SCIMView):
 
     def get_pagination_params(self):
         try:
-            start_index = max(1, int(self.kwargs["startIndex"]))
+            start_index = max(1, int(self.request.GET["startIndex"]))
         except (KeyError, ValueError):
             start_index = 1
         try:
-            count = min(self.MAX_COUNT, int(self.kwargs["count"]))
+            count = max(0, min(self.MAX_COUNT, int(self.request.GET["count"])))
         except (KeyError, ValueError):
             count = self.DEFAULT_COUNT
         return start_index, count
@@ -169,7 +169,7 @@ class MultipleResourcesSCIMView(SCIMView):
         self.queryset = queryset
         self.queryset_count = self.queryset.count()
         self.start_index, self.count = self.get_pagination_params()
-        self.resources = self.queryset[self.start_index - 1:self.start_index + self.count - 1]
+        self.resources = list(self.queryset[self.start_index - 1:self.start_index + self.count - 1])
 
     def get(self, request, *args, **kwargs):
         self.get_resources()
@@ -177,12 +177,12 @@ class MultipleResourcesSCIMView(SCIMView):
             "schemas": [LIST_RESPONSE_SCHEMA],
             "totalResults": self.queryset_count,
             "startIndex": self.start_index,
-            "itemsPerPage": self.count,
+            "itemsPerPage": len(self.resources),
             "Resources": []
         }
         for resource in self.resources:
             data["Resources"].append(self.serialize_resource(resource))
-        return self.build_response(data, status="200")
+        return self.build_response(data, status=200)
 
     def post(self, request, *args, **kwargs):
         serializer = self.serializer(realm=self.realm, data=request.data, request=request)
