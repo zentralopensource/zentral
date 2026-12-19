@@ -137,7 +137,7 @@ The event does not contain the request body, because the IdP can send passwords.
 | `resource_type` | `User`, `Group`, `ResourceType`, `Schema` or `ServiceProviderConfig`. |
 | `operation` | `list`, `get`, `create` (`POST`), `replace` (`PUT`), `patch` or `delete`. Not in the event when the endpoint does not accept the method (`405`). |
 | `resource` | The `pk` of the Realm User or of the Realm Group: from the URL, or the `pk` of the new Realm User or Realm Group of a creation. |
-| `input` | From the request body, when it has them: `userName` and `externalId` for a user, `displayName` and `externalId` for a group. Only the text values. |
+| `input` | From the request body, when it has them: `userName` and `externalId` for a user, `displayName` and `externalId` for a group. Only the text values. Not in the event when Zentral did not read the body, for example for a refusal (`403`). |
 | `patch_operations` | The `op` and the `path` of each `PATCH` operation. Not the `value`. |
 | `list` | For a list: `filter`, `start_index` and `count`. Also `total_results` and `items_per_page` when the list succeeds. |
 | `status` | `success` for a `2xx` status, `failure` for the other statuses. |

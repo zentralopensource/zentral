@@ -163,12 +163,9 @@ class SCIMView(APIView):
         return pk
 
     def get_request_data(self):
-        try:
-            data = self.request.data
-        except Exception:
-            # the view did not read this body, or refused it: the event does not change the response.
-            # Not only the parser errors: a deeply nested body raises a RecursionError, a disconnect an OSError
-            return {}
+        # only a body that the view parsed. request.data would parse the body of a refused request,
+        # and the event would get the parser errors
+        data = self.request._full_data
         return data if isinstance(data, dict) else {}
 
     def get_request_event_payload(self, status_code, response):

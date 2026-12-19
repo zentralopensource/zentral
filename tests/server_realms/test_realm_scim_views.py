@@ -3023,12 +3023,11 @@ class RealmViewsTestCase(TestCase, LoginCase):
             cm.output,
             [f"WARNING:zentral.realms.scim_views:Permission denied: SCIM caller {user.pk} is not a service account"]
         )
-        # the realm is not read before the refusal
+        # the realm and the body are not read before the refusal
         self._assert_request_event(
             self._posted_request_events(post_event), "POST", url,
             {"resource_type": "User",
              "operation": "create",
-             "input": {"userName": data["userName"], "externalId": data["externalId"]},
              "status": "failure",
              "status_code": 403,
              "error": {"detail": "You do not have permission to perform this action."}},
@@ -3048,48 +3047,20 @@ class RealmViewsTestCase(TestCase, LoginCase):
              "resource_type": "Group",
              "operation": "replace",
              "resource": {"pk": str(group.pk)},
-             "input": {"displayName": data["displayName"]},
              "status": "failure",
              "status_code": 403,
              "error": {"detail": "You do not have permission to perform this action."}},
             {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
         )
 
-    def test_policy_refused_unparsed_body_request_event(self):
+    def test_policy_refused_body_not_parsed_request_event(self):
         url = reverse("realms_public:scim_users", args=(self.realm.pk,))
-        for content_type, body in (("application/scim+json", "{"),
-                                   ("text/plain", "yolo")):
-            with self.subTest(content_type=content_type), self.assertLogs("zentral.pbac.utils", "WARNING"), \
-                 patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
-                response = self.client.post(url, body, content_type=content_type,
-                                            HTTP_AUTHORIZATION=f"Bearer {self.api_token}")
-                self.assertEqual(response.status_code, 403)
-                events = self._posted_request_events(post_event)
-                self.assertEqual(len(events), 1)
-                self.assertEqual(events[0].payload["status_code"], 403)
-                self.assertNotIn("input", events[0].payload)
-
-    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=10)
-    def test_policy_refused_body_too_large_request_event(self):
-        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
-        with self.assertLogs("zentral.pbac.utils", "WARNING"):
+        with self.assertLogs("zentral.pbac.utils", "WARNING"), \
+             patch("realms.scim_views.SCIMParser.parse") as parse:
             response, events = self._request_events("post", url, self._user_data())
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].payload["status_code"], 403)
-        self.assertNotIn("input", events[0].payload)
-
-    def test_policy_refused_deeply_nested_body_request_event(self):
-        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
-        # the parser raises a RecursionError, not a ParseError.
-        # Python 3.14 raises it only when the C stack is full: 20000 levels parse
-        body = "[" * 1_000_000 + "]" * 1_000_000
-        with self.assertLogs("zentral.pbac.utils", "WARNING"), \
-             patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
-            response = self.client.post(url, body, content_type="application/scim+json",
-                                        HTTP_AUTHORIZATION=f"Bearer {self.api_token}")
-        self.assertEqual(response.status_code, 403)
-        events = self._posted_request_events(post_event)
+        # the event does not parse a body that the view did not read
+        parse.assert_not_called()
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].payload["status_code"], 403)
         self.assertNotIn("input", events[0].payload)
