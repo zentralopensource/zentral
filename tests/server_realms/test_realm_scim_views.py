@@ -2533,3 +2533,64 @@ class RealmViewsTestCase(TestCase, LoginCase):
             }
             response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
             self.assertEqual(response.status_code, 201)
+
+    # create
+
+    def test_create_user_entra(self):
+        data = self._entra_user()
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(realm=self.realm, username=data["userName"])
+        self.assertEqual(realm_user.scim_external_id, data["externalId"])
+        self.assertEqual(realm_user.email, data["emails"][0]["value"])
+        self.assertEqual(realm_user.first_name, "Joy")
+        self.assertEqual(realm_user.last_name, "Young")
+
+    def test_create_user_entra_no_emails_no_name(self):
+        data = self._entra_user()
+        data.pop("emails")
+        data.pop("name")
+        data["displayName"] = None
+        data["urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"] = {"department": None, "manager": None}
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(realm=self.realm, username=data["userName"])
+        self.assertEqual(realm_user.email, "")
+        self.assertEqual(realm_user.first_name, "")
+        self.assertEqual(realm_user.realmemail_set.count(), 0)
+
+    def test_create_user_entra_null_emails(self):
+        data = self._entra_user()
+        data["emails"] = None
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_create_group_entra(self, update_realm_tags):
+        self.set_provision_realm()
+        display_name = get_random_string(12)
+        response = self.post(
+            reverse("realms_public:scim_groups", args=(self.realm.pk,)),
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group",
+                         "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"],
+             "externalId": str(uuid.uuid4()),
+             "displayName": display_name,
+             "meta": {"resourceType": "Group"}}
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["members"], [])
+        self.assertTrue(RealmGroup.objects.filter(realm=self.realm, display_name=display_name).exists())
+
+    def test_create_group_invalid_member(self):
+        self.set_provision_realm()
+        response = self.post(
+            reverse("realms_public:scim_groups", args=(self.realm.pk,)),
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+             "displayName": get_random_string(12),
+             "members": [{"value": "yolo"}]}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidSyntax")

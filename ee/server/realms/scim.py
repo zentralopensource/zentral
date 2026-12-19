@@ -15,6 +15,7 @@ logger = logging.getLogger("zentral.realms.scim")
 CORE_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 CORE_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 ENTERPRISE_USER_SCHEMA = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+ENTRA_ID_GROUP_SCHEMA = "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"
 ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
 LIST_RESPONSE_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 RESOURCE_TYPE_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
@@ -46,7 +47,7 @@ class SCIMUniquenessException(SCIMException):
 
 
 class SCIMGroupMember(serializers.Serializer):
-    value = serializers.CharField(max_length=255)
+    value = serializers.UUIDField()
 
 
 class SCIMGroup(serializers.Serializer):
@@ -69,7 +70,7 @@ class SCIMGroup(serializers.Serializer):
         if isinstance(value, list):
             unsupported_schemas = (
                 set(value)
-                - {CORE_GROUP_SCHEMA}
+                - {CORE_GROUP_SCHEMA, ENTRA_ID_GROUP_SCHEMA}
             )
             if unsupported_schemas:
                 logger.error("Unsupported SCIM group schemas: %s", unsupported_schemas)
@@ -190,25 +191,28 @@ class SCIMEmail(serializers.Serializer):
 
 
 class SCIMEnterpriseUser(serializers.Serializer):
-    employeeNumber = serializers.CharField(required=False)
-    costCenter = serializers.CharField(required=False)
-    organization = serializers.CharField(required=False)
-    division = serializers.CharField(required=False)
-    department = serializers.CharField(required=False)
+    employeeNumber = serializers.CharField(required=False, allow_null=True)
+    costCenter = serializers.CharField(required=False, allow_null=True)
+    organization = serializers.CharField(required=False, allow_null=True)
+    division = serializers.CharField(required=False, allow_null=True)
+    department = serializers.CharField(required=False, allow_null=True)
     # not stored. RFC 7643 defines an object, but Entra ID sends the id as a string, and its docs show a list
-    manager = serializers.JSONField(required=False)
+    manager = serializers.JSONField(required=False, allow_null=True)
 
 
 class SCIMUser(serializers.Serializer):
     schemas = serializers.ListSerializer(child=serializers.CharField())
     externalId = serializers.CharField(max_length=255, allow_null=True, required=False)
     userName = serializers.CharField()
-    displayName = serializers.CharField(max_length=255, required=False)
+    displayName = serializers.CharField(max_length=255, required=False, allow_null=True)
     active = serializers.BooleanField()
-    name = SCIMUserName()
+    # Entra ID leaves out, or sends as null, the attributes without a value
+    name = SCIMUserName(required=False, allow_null=True)
     emails = serializers.ListSerializer(
         child=SCIMEmail(),
         allow_empty=True,
+        allow_null=True,
+        required=False,
     )
     enterprise_user = SCIMEnterpriseUser(required=False)
 
@@ -326,7 +330,7 @@ class SCIMUser(serializers.Serializer):
             if formatted:
                 self.resource.full_name = formatted
         primary_email = ""
-        emails = self.validated_data.get("emails")
+        emails = self.validated_data.get("emails") or []
         for email in emails:
             re_primary = email.get("primary", False)
             if re_primary or not primary_email:
@@ -376,7 +380,7 @@ class SCIMUser(serializers.Serializer):
         primary_email = ""
         existing_realm_emails = {re.email: re for re in self.resource.realmemail_set.all()}
         found_emails = []
-        for email in self.validated_data.get("emails", []):
+        for email in self.validated_data.get("emails") or []:
             re_primary = email.get("primary", False)
             re_type = email["type"]
             re_email = email["value"]
