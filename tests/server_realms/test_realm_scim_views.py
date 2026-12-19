@@ -240,6 +240,12 @@ class RealmViewsTestCase(TestCase, LoginCase):
              'schemas': ['urn:ietf:params:scim:schemas:core:2.0:ResourceType']}
         )
 
+    def test_unknown_resource_type(self):
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_resource_type", args=(self.realm.pk, "Device")))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "Unknown resource type.")
+
     # Schemas
 
     def test_schemas_unauthorized(self):
