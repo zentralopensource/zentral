@@ -210,8 +210,13 @@ class SCIMUserName(serializers.Serializer):
 
 class SCIMEmail(serializers.Serializer):
     primary = serializers.BooleanField(required=False, default=False)
-    type = serializers.CharField(max_length=255)
+    type = serializers.CharField(max_length=255, required=False, allow_null=True)
     value = serializers.CharField(max_length=254)
+
+    def validate(self, data):
+        # RFC 7643 does not require the type. Entra ID finds the email with emails[type eq "work"]
+        data["type"] = data.get("type") or "work"
+        return data
 
 
 class SCIMEnterpriseUser(serializers.Serializer):

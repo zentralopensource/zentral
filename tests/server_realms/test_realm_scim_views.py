@@ -3358,3 +3358,45 @@ class RealmViewsTestCase(TestCase, LoginCase):
                               self._patch_op({"op": "Replace", "path": "displayName",
                                               "value": other_group.display_name}))
         self.assertEqual(response.status_code, 409)
+
+    # email type
+
+    def test_create_user_email_without_type(self):
+        data = self._user_data()
+        email = data["emails"][0]["value"]
+        other_email = f"{get_random_string(12)}@zentral.com"
+        data["emails"] = [{"primary": True, "value": email},
+                          {"type": None, "value": other_email}]
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertEqual(realm_user.email, email)
+        self.assertEqual(sorted(realm_user.realmemail_set.values_list("email", "type")),
+                         sorted([(email, "work"), (other_email, "work")]))
+        self.assertEqual({e["type"] for e in response.json()["emails"]}, {"work"})
+
+    def test_update_user_put_email_without_type(self):
+        _, realm_user = force_realm_user(realm=self.realm, email_count=1)
+        email = realm_user.email
+        realm_user.realmemail_set.update(type="home")
+        other_email = f"{get_random_string(12)}@zentral.com"
+        response = self._put_update_user(realm_user, realm_user.username, email, True,
+                                         emails=[{"primary": True, "value": email},
+                                                 {"type": None, "value": other_email}])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sorted(realm_user.realmemail_set.values_list("email", "type")),
+                         sorted([(email, "work"), (other_email, "work")]))
+
+    def test_update_user_patch_work_email_without_type(self):
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                             self._user_data() | {"emails": [{"value": f"{get_random_string(12)}@zentral.com"}]})
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        email = f"{get_random_string(12)}@zentral.com"
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": 'emails[type eq "work"].value',
+                                              "value": email}))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(realm_user.realmemail_set.values_list("email", "type")), [(email, "work")])
