@@ -142,7 +142,7 @@ The event does not contain the request body, because the IdP can send passwords.
 | `list` | For a list: `filter`, `start_index` and `count`. Also `total_results` and `items_per_page` when the list succeeds. |
 | `status` | `success` for a `2xx` status, `failure` for the other statuses. |
 | `status_code` | The HTTP status of the response. |
-| `error` | For a failure: `scim_type` and `detail`, from the response, and `errors`, the errors of the attributes of an invalid request. A `500` has no `error`. |
+| `error` | For a failure: `scim_type` and `detail`, from the response, and `errors`, the errors of an invalid request: a list with the `message` of each error, and its `attribute`, for example `userName` or `emails.1.value`, when the error is not about the whole request. A `500` has no `error`. |
 
 A request without a token, or with a token that is not valid, gets a `401` and emits no event, so that a scanner cannot fill the event stores. A request with more query parameters than `DATA_UPLOAD_MAX_NUMBER_FIELDS` gets a `400` before Zentral checks its token, and emits no event either.
 

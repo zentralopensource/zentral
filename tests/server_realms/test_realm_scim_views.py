@@ -2822,9 +2822,9 @@ class RealmViewsTestCase(TestCase, LoginCase):
              "status_code": 400,
              "error": {"scim_type": "invalidSyntax",
                        "detail": "Invalid input.",
-                       "errors": {"schemas": ["Unsupported schemas"],
-                                  "userName": ["This field is required."],
-                                  "active": ["This field is required."]}}},
+                       "errors": [{"attribute": "schemas", "message": "Unsupported schemas"},
+                                  {"attribute": "userName", "message": "This field is required."},
+                                  {"attribute": "active", "message": "This field is required."}]}},
             {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
         )
 
@@ -2903,8 +2903,36 @@ class RealmViewsTestCase(TestCase, LoginCase):
              "status_code": 400,
              "error": {"scim_type": "invalidSyntax",
                        "detail": "Invalid input.",
-                       "errors": {"schemas": ["This field is required."],
-                                  "active": ["This field is required."]}}},
+                       "errors": [{"attribute": "schemas", "message": "This field is required."},
+                                  {"attribute": "active", "message": "This field is required."}]}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_create_user_nested_errors_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        data = self._user_data()
+        # DRF gives a list of messages for most attributes, but an object for a list that is not a list,
+        # and an object by index for the items of a list: a list of messages, or an object
+        data["schemas"] = "urn:ietf:params:scim:schemas:core:2.0:User"
+        data["emails"].extend([None, {"primary": False}])
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response, events = self._request_events("post", url, data)
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "input": {"userName": data["userName"], "externalId": data["externalId"]},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidSyntax",
+                       "detail": "Invalid input.",
+                       "errors": [{"attribute": "schemas",
+                                   "message": 'Expected a list of items but got type "str".'},
+                                  {"attribute": "emails.1", "message": "This field may not be null."},
+                                  {"attribute": "emails.2.value", "message": "This field is required."}]}},
             {"realms_realm": [str(self.realm.pk)]},
         )
 
@@ -2925,7 +2953,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
              "status_code": 400,
              "error": {"scim_type": "invalidSyntax",
                        "detail": "Invalid input.",
-                       "errors": {"non_field_errors": ["Invalid data. Expected a dictionary, but got list."]}}},
+                       "errors": [{"message": "Invalid data. Expected a dictionary, but got list."}]}},
             {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
         )
 

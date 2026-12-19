@@ -11,6 +11,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.utils.encoders import JSONEncoder
 from rest_framework.views import APIView, exception_handler
 from accounts.api_authentication import APITokenAuthentication
@@ -99,6 +100,31 @@ def scim_exception_handler(exc, context):
     return response
 
 
+def iter_serializer_error_messages(errors, path=()):
+    if isinstance(errors, dict):
+        for key, value in errors.items():
+            # non_field_errors: an error of the object, or of the list, itself. An int: the index of a list item
+            yield from iter_serializer_error_messages(
+                value, path if key == api_settings.NON_FIELD_ERRORS_KEY else path + (str(key),)
+            )
+    else:
+        for message in errors if isinstance(errors, list) else [errors]:
+            yield path, message
+
+
+def serialize_serializer_errors_for_event(errors):
+    # an event store maps each attribute to one type, but the errors of an attribute
+    # can be a list of messages, or an object of errors, by attribute or by list index
+    serialized_errors = []
+    for path, message in iter_serializer_error_messages(errors):
+        serialized_error = {}
+        if path:
+            serialized_error["attribute"] = ".".join(path)
+        serialized_error["message"] = str(message)
+        serialized_errors.append(serialized_error)
+    return serialized_errors
+
+
 class SCIMView(APIView):
     authentication_classes = [SCIMAuthentication]
     parser_classes = [SCIMParser]
@@ -181,7 +207,7 @@ class SCIMView(APIView):
                     if value:
                         error[error_attr] = value
             if self.serializer_errors:
-                error["errors"] = self.serializer_errors
+                error["errors"] = serialize_serializer_errors_for_event(self.serializer_errors)
             if error:
                 payload["error"] = error
         return payload
