@@ -1,13 +1,18 @@
 import datetime
 import logging
 import re
+from django.core.exceptions import BadRequest, RequestDataTooBig, SuspiciousOperation
+from django.db import transaction
 from django.http import HttpResponse
+from django.http.multipartparser import MultiPartParserError
 from django.urls import reverse
-from rest_framework.exceptions import NotFound
+from rest_framework import status
+from rest_framework.exceptions import APIException, NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.utils.encoders import JSONEncoder
 from rest_framework.views import APIView, exception_handler
 from accounts.api_authentication import APITokenAuthentication
@@ -15,10 +20,12 @@ from pbac.utils import check_request
 from realms.models import Realm, RealmGroup, RealmUser
 from realms.pbac import ProvisionRealmRequest
 from zentral.conf import api_base_url
+from zentral.core.events.base import EventMetadata, EventRequest, linked_objects_key
+from .events import SCIMRequestEvent
 from .models import realm_group_members_updated
 from .scim import (CORE_GROUP_SCHEMA, CORE_USER_SCHEMA, ERROR_SCHEMA, LIST_RESPONSE_SCHEMA, RESOURCE_TYPE_SCHEMA,
                    SERVICE_PROVIDER_CONFIG_SCHEMA, SCIMUser, SCIMException, SCIMGroup)
-from .scim_patch import apply_patch_request
+from .scim_patch import apply_patch_request, find_key
 
 
 logger = logging.getLogger("zentral.realms.scim_views")
@@ -65,7 +72,24 @@ class SCIMPermissions(BasePermission):
         return True
 
 
+class SCIMBadRequest(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "Invalid request."
+
+
+class SCIMRequestTooLarge(APIException):
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    default_detail = "Request body too large."
+
+
 def scim_exception_handler(exc, context):
+    if isinstance(exc, (BadRequest, MultiPartParserError, SuspiciousOperation)):
+        # Django would answer these with its own 400 page, without finalize_response.
+        # Answered here, every exception left for Django is a 500.
+        # The detail is fixed: a SuspiciousOperation message can contain the request
+        logger.warning("Invalid SCIM request: %s: %s", exc.__class__.__name__, exc,
+                       extra={"request": context.get("request")})
+        exc = SCIMRequestTooLarge() if isinstance(exc, RequestDataTooBig) else SCIMBadRequest()
     response = exception_handler(exc, context)
     if response is not None:
         response.data.update({
@@ -77,15 +101,136 @@ def scim_exception_handler(exc, context):
     return response
 
 
+def iter_serializer_error_messages(errors, path=()):
+    if isinstance(errors, dict):
+        for key, value in errors.items():
+            # non_field_errors: an error of the object, or of the list, itself. An int: the index of a list item
+            yield from iter_serializer_error_messages(
+                value, path if key == api_settings.NON_FIELD_ERRORS_KEY else path + (str(key),)
+            )
+    else:
+        for message in errors if isinstance(errors, list) else [errors]:
+            yield path, message
+
+
+def serialize_serializer_errors_for_event(errors):
+    # an event store maps each attribute to one type, but the errors of an attribute
+    # can be a list of messages, or an object of errors, by attribute or by list index
+    serialized_errors = []
+    for path, message in iter_serializer_error_messages(errors):
+        serialized_error = {}
+        if path:
+            serialized_error["attribute"] = ".".join(path)
+        serialized_error["message"] = str(message)
+        serialized_errors.append(serialized_error)
+    return serialized_errors
+
+
 class SCIMView(APIView):
     authentication_classes = [SCIMAuthentication]
     parser_classes = [SCIMParser]
     permission_classes = [SCIMPermissions]
     renderer_classes = [SCIMRenderer]
     model_class = None
+    resource_type = None
+    operations = {"GET": "get"}
+    input_attributes = ()
+    realm = None
+    resource = None
+    serializer_errors = None
 
     def get_exception_handler(self):
         return scim_exception_handler
+
+    def handle_exception(self, exc):
+        try:
+            return super().handle_exception(exc)
+        except Exception:
+            # DRF and scim_exception_handler answer the others: Django answers this one with a 500,
+            # without finalize_response
+            self.post_request_event(500)
+            raise
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        self.post_request_event(response.status_code, response)
+        return response
+
+    def get_resource_pk(self):
+        # the URL first: the deletion of a group sets its pk to None
+        pk = self.kwargs.get("pk")
+        if pk is None and self.resource is not None:
+            pk = self.resource.pk
+        return pk
+
+    def get_request_data(self):
+        # only a body that the view parsed. request.data would parse the body of a refused request,
+        # and the event would get the parser errors
+        data = self.request._full_data
+        return data if isinstance(data, dict) else {}
+
+    def get_request_event_payload(self, status_code, response):
+        payload = {"resource_type": self.resource_type}
+        if self.realm:
+            payload["realm"] = {"pk": str(self.realm.pk), "name": self.realm.name}
+        operation = self.operations.get(self.request.method)
+        if operation:
+            payload["operation"] = operation
+        resource_pk = self.get_resource_pk()
+        if resource_pk:
+            payload["resource"] = {"pk": str(resource_pk)}
+        # never the whole body: Okta can send passwords.
+        # Only the strings: an event store maps each attribute to one type
+        data = self.get_request_data()
+        request_input = {attr: data[attr] for attr in self.input_attributes if isinstance(data.get(attr), str)}
+        if request_input:
+            payload["input"] = request_input
+        operations_key = find_key(data, "Operations") if operation == "patch" else None
+        if operations_key and isinstance(data[operations_key], list):
+            payload["patch_operations"] = [
+                {attr: patch_op[attr] for attr in ("op", "path") if isinstance(patch_op.get(attr), str)}
+                for patch_op in data[operations_key]
+                if isinstance(patch_op, dict)
+            ]
+        payload["status_code"] = status_code
+        if 200 <= status_code < 300:
+            payload["status"] = "success"
+        else:
+            payload["status"] = "failure"
+            error = {}
+            response_data = getattr(response, "data", None)
+            if isinstance(response_data, dict):
+                for data_attr, error_attr in (("scimType", "scim_type"), ("detail", "detail")):
+                    value = response_data.get(data_attr)
+                    if value:
+                        error[error_attr] = value
+            if self.serializer_errors:
+                error["errors"] = serialize_serializer_errors_for_event(self.serializer_errors)
+            if error:
+                payload["error"] = error
+        return payload
+
+    def post_request_event(self, status_code, response=None):
+        # request.user would run the authentication if it did not run, or did not finish
+        user = getattr(self.request, "_user", None)
+        if not user or not user.is_authenticated:
+            # no event for a 401: a scanner could fill the event stores
+            return
+        payload = self.get_request_event_payload(status_code, response)
+        objects = {}
+        if self.realm:
+            objects[linked_objects_key(Realm)] = [(str(self.realm.pk),)]
+        resource_pk = self.get_resource_pk()
+        if resource_pk:
+            objects[linked_objects_key(self.model_class)] = [(str(resource_pk),)]
+        metadata = EventMetadata(request=EventRequest.build_from_request(self.request), objects=objects)
+        event = SCIMRequestEvent(metadata, payload)
+        if status.is_success(status_code):
+            # the changes are saved only at the commit, and the commit can fail
+            transaction.on_commit(event.post)
+        else:
+            # a failure rolls back the transaction, and its on_commit callbacks
+            event.post()
 
     def get_realm(self):
         try:
@@ -94,12 +239,6 @@ class SCIMView(APIView):
             raise NotFound("Unknown Realm.")
         if not self.realm.scim_enabled:
             raise NotFound("SCIM not enabled on this Realm.")
-
-    def get_resource_type(self):
-        if self.model_class == RealmUser:
-            return "User"
-        elif self.model_class == RealmGroup:
-            return "Group"
 
     def get_queryset(self):
         return self.model_class.objects.filter(realm=self.realm).order_by("created_at")
@@ -123,6 +262,7 @@ class SCIMView(APIView):
 class SingleResourceSCIMView(SCIMView):
     serializer = None
     patch_response_body = True
+    operations = {"GET": "get", "PUT": "replace", "PATCH": "patch", "DELETE": "delete"}
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -133,7 +273,7 @@ class SingleResourceSCIMView(SCIMView):
         try:
             self.resource = queryset.get(pk=self.kwargs["pk"])
         except self.model_class.DoesNotExist:
-            raise NotFound(detail=f"{self.get_resource_type()} not found.")
+            raise NotFound(detail=f"{self.resource_type} not found.")
 
     def get(self, request, *args, **kwargs):
         return self.build_response(self.serialize_resource(self.resource), status=200)
@@ -143,6 +283,7 @@ class SingleResourceSCIMView(SCIMView):
                                      patch=patch)
         if serializer.is_valid():
             return serializer.update()
+        self.serializer_errors = serializer.errors
         logger.error("Invalid input for %s update: %s", self.model_class.__name__, serializer.errors)
         raise SCIMException(detail="Invalid input.", scim_type=scim_type)
 
@@ -164,6 +305,8 @@ class MultipleResourcesSCIMView(SCIMView):
     MAX_COUNT = 500
     DEFAULT_COUNT = 100
     serializer = None
+    operations = {"GET": "list", "POST": "create"}
+    resources = None
 
     # lowercase SCIM attribute → model field
     filter_fields = {}
@@ -217,11 +360,26 @@ class MultipleResourcesSCIMView(SCIMView):
     def post(self, request, *args, **kwargs):
         serializer = self.serializer(realm=self.realm, data=request.data, request=request)
         if serializer.is_valid():
-            resource = serializer.save()
-            return self.build_response(self.serialize_resource(resource), status=201)
+            self.resource = serializer.save()
+            return self.build_response(self.serialize_resource(self.resource), status=201)
         else:
+            self.serializer_errors = serializer.errors
             logger.error("Invalid input for %s creation: %s", self.model_class.__name__, serializer.errors)
         raise SCIMException(detail="Invalid input.", scim_type="invalidSyntax")
+
+    def get_request_event_payload(self, status_code, response):
+        payload = super().get_request_event_payload(status_code, response)
+        if payload.get("operation") == "list":
+            start_index, count = self.get_pagination_params()
+            list_payload = {"start_index": start_index, "count": count}
+            filter_exp = self.request.GET.get("filter")
+            if filter_exp:
+                list_payload["filter"] = filter_exp
+            if self.resources is not None:
+                list_payload["total_results"] = self.queryset_count
+                list_payload["items_per_page"] = len(self.resources)
+            payload["list"] = list_payload
+        return payload
 
 
 # Resource Types
@@ -231,6 +389,8 @@ RESOURCE_TYPE_SCHEMAS = {"User": CORE_USER_SCHEMA, "Group": CORE_GROUP_SCHEMA}
 
 
 class ResourceTypeMixin:
+    resource_type = "ResourceType"
+
     def serialize_resource(self, resource_type):
         return {
             "schemas": [RESOURCE_TYPE_SCHEMA],
@@ -247,6 +407,8 @@ class ResourceTypeMixin:
 
 
 class ResourceTypesView(ResourceTypeMixin, SCIMView):
+    operations = {"GET": "list"}
+
     def get(self, request, *args, **kwargs):
         return self.build_response([
             self.serialize_resource(resource_type)
@@ -269,6 +431,9 @@ class ResourceTypeView(ResourceTypeMixin, SCIMView):
 
 
 class SchemasView(SCIMView):
+    resource_type = "Schema"
+    operations = {"GET": "list"}
+
     def get(self, request, *args, **kwargs):
         return self.build_response({}, status=200)
 
@@ -277,6 +442,8 @@ class SchemasView(SCIMView):
 
 
 class ServiceProviderConfigView(SCIMView):
+    resource_type = "ServiceProviderConfig"
+
     def get(self, request, *args, **kwargs):
         return self.build_response({
             "schemas": [SERVICE_PROVIDER_CONFIG_SCHEMA],
@@ -318,7 +485,9 @@ class ServiceProviderConfigView(SCIMView):
 
 class UserMixin:
     model_class = RealmUser
+    resource_type = "User"
     serializer = SCIMUser
+    input_attributes = ("userName", "externalId")
 
     def get_queryset(self):
         queryset = super().get_queryset().not_deleted().select_related("realm")
@@ -385,7 +554,9 @@ class UserView(UserMixin, SingleResourceSCIMView):
 
 class GroupMixin:
     model_class = RealmGroup
+    resource_type = "Group"
     serializer = SCIMGroup
+    input_attributes = ("displayName", "externalId")
 
     def serialize_resource(self, resource):
         data = {

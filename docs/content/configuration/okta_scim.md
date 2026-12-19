@@ -83,3 +83,7 @@ After you have saved the form, open the `To App` sub tab. Make sure that the `Cr
 **IMPORTANT** Use [a different group](https://help.okta.com/en-us/content/topics/users-groups-profiles/app-assignments-group-push.htm) for application assignment in Okta. The group used for application assignment cannot be pushed to Zentral.
 
 To push an Okta group to Zentral, open the `Push Groups` tab of the Okta application. Click on the `Push Groups` dropdown, look for the group by name or rule, select it. There will probably be no match for the group in Zentral, so the `Create Group` option is displayed, with the named of the group that will be created in Zentral greyed out. You can save this mapping or save and add another one.
+
+## Request events
+
+Each request of Okta emits a `zentral_scim_request` event, with the rules of [SCIM request events](sso.md#scim-request-events). The event shows the operation, the `userName`, `displayName` and `externalId` of the request, the status of the response and the error. Use these events to find the requests that Zentral refuses, for example a conflict (`409`).

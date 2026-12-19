@@ -123,6 +123,31 @@ Each SCIM write emits `zentral_audit` events. The request of each event shows th
 * The deletion of a Realm Group also deletes its mappings. These deletions do not emit an event each.
 * A request that Zentral refuses emits no event.
 
+### SCIM request events
+
+Each SCIM request with a valid token emits one `zentral_scim_request` event. This includes the reads, the writes, and the requests that fail: a refusal (`403`), an unknown realm or resource (`404`), an invalid request (`400`), a conflict (`409`), a body that is too large (`413`) and an error in Zentral (`500`). Use these events to see what the IdP sent, and what Zentral answered.
+
+Zentral emits the event of a failure at once, also when the changes of the request are rolled back. The event of a success comes after the commit, like the `zentral_audit` events. If the commit fails, the IdP gets a `500`, and Zentral emits no event. The request of the event shows the service account of the IdP, the IP address, the user agent, the method and the path. The event links to the Realm, and to the Realm User or the Realm Group of the request, with the keys of their audit events.
+
+The event does not contain the request body, because the IdP can send passwords. The event has these attributes:
+
+| Attribute | Value |
+|---|---|
+| `realm` | The `pk` and the `name` of the Realm. Not in the event when the Realm is unknown, or when the token is not the token of a service account: Zentral refuses this request before it reads the Realm. |
+| `resource_type` | `User`, `Group`, `ResourceType`, `Schema` or `ServiceProviderConfig`. |
+| `operation` | `list`, `get`, `create` (`POST`), `replace` (`PUT`), `patch` or `delete`. Not in the event when the endpoint does not accept the method (`405`). |
+| `resource` | The `pk` of the Realm User or of the Realm Group: from the URL, or the `pk` of the new Realm User or Realm Group of a creation. |
+| `input` | From the request body, when it has them: `userName` and `externalId` for a user, `displayName` and `externalId` for a group. Only the text values. Not in the event when Zentral did not read the body, for example for a refusal (`403`). |
+| `patch_operations` | The `op` and the `path` of each `PATCH` operation. Not the `value`. |
+| `list` | For a list: `filter`, `start_index` and `count`. Also `total_results` and `items_per_page` when the list succeeds. |
+| `status` | `success` for a `2xx` status, `failure` for the other statuses. |
+| `status_code` | The HTTP status of the response. |
+| `error` | For a failure: `scim_type` and `detail`, from the response, and `errors`, the errors of an invalid request: a list with the `message` of each error, and its `attribute`, for example `userName` or `emails.1.value`, when the error is not about the whole request. A `500` has no `error`. |
+
+A request without a token, or with a token that is not valid, gets a `401` and emits no event, so that a scanner cannot fill the event stores. A request with more query parameters than `DATA_UPLOAD_MAX_NUMBER_FIELDS` gets a `400` before Zentral checks its token, and emits no event either.
+
+To get the SCIM errors, create a probe with the `zentral_scim_request` event type, and a payload filter on the `status` attribute, with the `=` operator and the `failure` value. To get the conflicts only, use the `status_code` attribute and the `409` value.
+
 ### Create a Realm Group
 
 1. Select "Groups" from the platform settings menu in the top right corner.  
