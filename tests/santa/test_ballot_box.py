@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.test import TestCase
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 
 from zentral.contrib.santa.ballot_box import (
@@ -259,6 +260,24 @@ class SantaBallotBoxTestCase(TestCase):
         configuration = force_configuration(voting_realm=realm)
         ballot = force_ballot(self.file_target, realm_user, ((configuration, True, 17),))
         self.assertEqual(BallotBox.for_realm_user(self.file_target, realm_user2).existing_ballot, ballot)
+
+    def test_ballot_box_existing_ballot_same_realm_same_username_deleted_realm_user(self):
+        realm, deleted_realm_user = force_realm_user()
+        configuration = force_configuration(voting_realm=realm)
+        force_ballot(self.file_target, deleted_realm_user, ((configuration, True, 17),))
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        _, realm_user = force_realm_user(realm=realm, username=deleted_realm_user.username)
+        self.assertIsNone(BallotBox.for_realm_user(self.file_target, realm_user).existing_ballot)
+
+    def test_ballot_box_existing_ballot_different_realm_same_username_deleted_realm_user(self):
+        realm, deleted_realm_user = force_realm_user()
+        _, realm_user = force_realm_user(username=deleted_realm_user.username)
+        configuration = force_configuration(voting_realm=realm)
+        force_ballot(self.file_target, deleted_realm_user, ((configuration, True, 17),))
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        self.assertIsNone(BallotBox.for_realm_user(self.file_target, realm_user).existing_ballot)
 
     def test_ballot_box_existing_replacing_ballot(self):
         realm, realm_user = force_realm_user()

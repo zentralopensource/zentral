@@ -86,11 +86,21 @@ If you can view the Realm Users, these pages show their SCIM status:
 
 | Page | What it shows |
 |---|---|
-| Users list | For each user, the Realm Users that have its email or its username, on the Realms enabled for login, with "SCIM inactive" next to a Realm User that SCIM deactivated. Use it to find a superuser that the IdP deactivated. |
+| Users list | For each user, the Realm Users that have its email or its username, on the Realms enabled for login, with "SCIM inactive" next to a Realm User that SCIM deactivated, and "deleted" next to a Realm User that the IdP deleted. Use it to find a superuser that the IdP deactivated or deleted. |
 | User page | The same Realm Users, with "SCIM active?" and "Last SCIM update". |
-| Realm User page | "SCIM active?" and "Last SCIM update". |
+| Realm User page | "SCIM active?" and "Last SCIM update", and "Deleted" if the IdP deleted the Realm User. |
 
 "Last SCIM update" is "-" if SCIM never wrote the Realm User. The IdP does not always send a user again when nothing changes, so an old time does not always mean that SCIM stopped.
+
+### Deleted users
+
+When the IdP deletes a user with SCIM, Zentral:
+
+* deactivates the Zentral user, with the rules above,
+* removes the Realm User from its Realm Groups. The devices that the Realm User enrolled lose the tags of these Realm Groups, and get no Realm Group tags from it later,
+* removes the Realm User from the SCIM API.
+
+Zentral keeps the Realm User, because the login sessions, the MDM enrollments and the Santa ballots refer to it. Zentral never uses a deleted Realm User again. If the IdP creates a user with the same username or the same external ID later, Zentral creates a new Realm User, because it can be another person. Until then, a login with this username fails on the Realm.
 
 ### Create a Realm Group
 

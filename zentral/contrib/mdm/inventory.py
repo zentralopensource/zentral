@@ -161,11 +161,14 @@ def update_realm_tags(realm, request):
       "  SELECT cg.uuid, gt.tag_pk"
       "  FROM realms_realmgroup cg"
       "  JOIN groups_tag gt ON (gt.group_pk = cg.parent_id)"
-      # joined with the users to get all users / tags combinations for the realm
+      # joined with the users to get all users / tags combinations for the realm.
+      # A deleted realm user gets no tags, and the tags of its devices are deleted below.
       "), users_tag(pk, tag_pk) AS ("
       "  SELECT gm.user_id, gt.tag_pk"
       "  FROM realms_realmusergroupmembership gm"
+      "  JOIN realms_realmuser u ON (u.uuid = gm.user_id)"
       "  JOIN groups_tag gt ON (gt.group_pk = gm.group_id)"
+      "  WHERE u.deleted_at IS NULL"
       # prepare the enrollment sessions to get the serial numbers associated with the realm users
       # first, all enrollment sessions …
       "), enrollment_sessions(enrolled_device_id, user_pk, created_at) AS ("
@@ -253,7 +256,11 @@ def realm_group_members_updated_receiver(sender, **kwargs):
 
 
 def update_realm_user_machine_tags(realm_user, serial_number, request):
-    realm_user_groups = set(g for (g, _) in realm_user.groups_with_types())
+    if realm_user.deleted_at:
+        # a deleted realm user gets no tags, and the device loses the realm group tags
+        realm_user_groups = set()
+    else:
+        realm_user_groups = set(g for (g, _) in realm_user.groups_with_types())
     tags_to_add = []
     tags_to_remove = []
     group_tags = {}

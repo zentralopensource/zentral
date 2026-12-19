@@ -6,7 +6,7 @@ from importlib import import_module
 import django.dispatch
 from accounts.models import User
 from django.contrib.auth.models import Group
-from django.db import connection, models
+from django.db import connection, models, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
 from django.utils.functional import cached_property
@@ -14,6 +14,7 @@ from django.utils.functional import cached_property
 from zentral.utils.time import naive_utcnow
 
 from .backends.registry import backend_classes
+from .exceptions import RealmUserError
 
 logger = logging.getLogger('zentral.realms.models')
 
@@ -210,6 +211,21 @@ class RealmGroup(models.Model):
         return Group.objects.filter(rolemapping__realm_group__in=realm_group_pks).distinct()
 
 
+class RealmUserQuerySet(models.QuerySet):
+    def not_deleted(self):
+        return self.filter(deleted_at__isnull=True)
+
+    def update_or_create_from_login(self, realm, username, defaults):
+        with transaction.atomic():
+            # the lock waits for a SCIM DELETE in progress, and the check then sees the deletion
+            realm_users = list(self.select_for_update().filter(realm=realm, username=username))
+            if realm.scim_enabled and realm_users and all(ru.deleted_at for ru in realm_users):
+                # the IdP deleted the user, and SCIM has not created a new one with this username yet
+                raise RealmUserError("Realm user deleted by the IdP", {"username": username, **defaults})
+            realm_user, _ = self.not_deleted().update_or_create(realm=realm, username=username, defaults=defaults)
+        return realm_user
+
+
 class RealmUser(models.Model):
     # match the key the Santa events already use
     linked_objects_key = "realm_user"
@@ -221,6 +237,9 @@ class RealmUser(models.Model):
     scim_active = models.BooleanField(default=False)
     # the last SCIM create or update, also without a change. None: SCIM never wrote this realm user
     scim_updated_at = models.DateTimeField(null=True)
+    # a deleted realm user stays for the sessions and the enrollments that reference it.
+    # It is never used again: a new realm user with the same username or SCIM external ID is another person.
+    deleted_at = models.DateTimeField(null=True)
 
     groups = models.ManyToManyField(RealmGroup, through='RealmUserGroupMembership')
 
@@ -239,9 +258,21 @@ class RealmUser(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = RealmUserQuerySet.as_manager()
+
     class Meta:
-        unique_together = (("realm", "username"),
-                           ("realm", "scim_external_id"),)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("realm", "username"),
+                condition=Q(deleted_at__isnull=True),
+                name="realms_realmuser_realm_username_not_deleted",
+            ),
+            models.UniqueConstraint(
+                fields=("realm", "scim_external_id"),
+                condition=Q(deleted_at__isnull=True),
+                name="realms_realmuser_realm_scim_external_id_not_deleted",
+            ),
+        ]
 
     def __str__(self):
         return self.username

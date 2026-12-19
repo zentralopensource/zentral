@@ -48,8 +48,8 @@ class OTAEnrollmentEnrollView(View):
         # check the auth
         try:
             realm_user_pk = self.request.session.pop("_ota_{}_realm_user_pk".format(ota_enrollment.pk))
-            realm_user = RealmUser.objects.get(realm=ota_enrollment.realm,
-                                               pk=realm_user_pk)
+            realm_user = RealmUser.objects.not_deleted().get(realm=ota_enrollment.realm,
+                                                             pk=realm_user_pk)
         except (KeyError, RealmUser.DoesNotExist):
             # start realm auth session, do redirect
             callback = "zentral.contrib.mdm.public_views.ota.ota_enroll_callback"

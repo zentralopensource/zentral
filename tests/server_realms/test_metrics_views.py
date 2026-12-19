@@ -1,5 +1,6 @@
 from django.urls import reverse
 from django.test import TestCase
+from django.utils import timezone
 from prometheus_client.parser import text_string_to_metric_families
 from zentral.conf import settings
 from .utils import force_realm, force_realm_group, force_realm_user
@@ -47,6 +48,10 @@ class RealmsMetricsViewsTestCase(TestCase):
         _, scim_realm_user = force_realm_user(realm=scim_realm)  # one SCIM user
         scim_realm_group = force_realm_group(realm=scim_realm)  # one SCIM realm group
         scim_realm_user.groups.add(scim_realm_group)  # one SCIM realm group member
+        _, deleted_realm_user = force_realm_user(realm=scim_realm)  # one deleted SCIM user, not counted
+        deleted_realm_user.scim_active = False
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
         response = self._make_authenticated_request()
         self._assertSamples(
             text_string_to_metric_families(response.content.decode("utf-8")),

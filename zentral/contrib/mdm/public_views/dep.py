@@ -280,6 +280,12 @@ class DEPWebEnrollCustomView(PostEventMixin, View):
         except DEPEnrollmentSession.DoesNotExist:
             logger.error("Unknown DEP enrollment session %s", request.session[DEP_ENROLLMENT_SESSION_KEY])
             del request.session[DEP_ENROLLMENT_SESSION_KEY]
+        if self.realm_user and self.realm_user.deleted_at:
+            # the IdP deleted the realm user after the authentication: authenticate again
+            logger.warning("DEP enrollment session %s: realm user %s deleted",
+                           request.session[DEP_ENROLLMENT_SESSION_KEY], self.realm_user.pk)
+            del request.session[DEP_ENROLLMENT_SESSION_KEY]
+            self.realm_user = None
         self.authenticated = self.realm_user is not None
         if not self.current_decv or self.current_decv.custom_view.requires_authentication != self.authenticated:
             # custom view not found probably because the configuration has changed, or auth not OK, we retry
@@ -321,5 +327,10 @@ class DEPWebEnrollProfileView(PostEventMixin, MDMProfileResponseMixin, View):
         enrollment_secret = dep_enrollment_session.enrollment_secret
         self.serial_number = enrollment_secret.serial_numbers[0]
         self.udid = enrollment_secret.udids[0]
+
+        if dep_enrollment_session.realm_user.deleted_at:
+            # the IdP deleted the realm user after the authentication
+            self.realm_user = dep_enrollment_session.realm_user
+            self.abort("realm user deleted")
 
         return self.build_mdm_configuration_profile_response(dep_enrollment_session)

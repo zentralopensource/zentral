@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 
 from zentral.contrib.inventory.models import MetaBusinessUnit
@@ -576,6 +577,48 @@ class MDMDEPEnrollmentPublicViewsTestCase(TestCase):
         # it redirects to the realm auth
         ras = realm.realmauthenticationsession_set.order_by("-created_at").first()
         self.assertEqual(response.url, f"/public/realms/{realm.pk}/ldap/{ras.pk}/login/")
+
+    def _dep_web_enroll_with_deleted_realm_user(self, custom_view):
+        session, _, _ = force_dep_enrollment_session(self.mbu, realm_user=True)
+        enrollment = session.dep_enrollment
+        if custom_view:
+            force_dep_enrollment_custom_view(enrollment, 10, requires_authentication=True, extra="CV")
+        serial_number = get_random_string(10)
+        udid = str(uuid.uuid4()).upper()
+        payload = {"PRODUCT": "Macmini9,1", "SERIAL": serial_number, "UDID": udid}
+        self.client.get(reverse("mdm_public:dep_web_enroll", args=(enrollment.enrollment_secret.secret,)),
+                        HTTP_X_APPLE_ASPEN_DEVICEINFO=base64.b64encode(plistlib.dumps(payload)).decode("ascii"))
+        realm = enrollment.realm
+        ras = realm.realmauthenticationsession_set.first()
+        _, ras.user = force_realm_user(realm)
+        request = Mock()
+        request.session = self.client.session
+        url = dep_web_enroll_callback(request, ras, enrollment.pk, serial_number, udid, payload)
+        request.session.save()
+        # the IdP deletes the realm user after the authentication
+        ras.user.deleted_at = timezone.now()
+        ras.user.save()
+        return realm, ras.user, serial_number, url
+
+    def test_dep_web_enroll_custom_view_deleted_realm_user(self, vicsp, post_event):
+        vicsp.side_effect = lambda d: d
+        realm, _, _, url = self._dep_web_enroll_with_deleted_realm_user(custom_view=True)
+        with self.assertLogs("zentral.contrib.mdm.public_views.dep", level="WARNING"):
+            response = self.client.get(url)
+        # it redirects to the realm auth
+        self.assertEqual(response.status_code, 302)
+        ras = realm.realmauthenticationsession_set.order_by("-created_at").first()
+        self.assertEqual(response.url, f"/public/realms/{realm.pk}/ldap/{ras.pk}/login/")
+        self.assertNotIn(DEP_ENROLLMENT_SESSION_KEY, self.client.session)
+
+    def test_dep_web_enroll_profile_deleted_realm_user(self, vicsp, post_event):
+        vicsp.side_effect = lambda d: d
+        _, realm_user, serial_number, url = self._dep_web_enroll_with_deleted_realm_user(custom_view=False)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertAbort(post_event, "realm user deleted",
+                         serial_number=serial_number,
+                         realm_user={"pk": str(realm_user.pk), "username": realm_user.username})
 
     @patch("requests.Session.get")
     def test_dep_web_enroll_custom_views(self, requests_get, vicsp, post_event):

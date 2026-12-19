@@ -3,6 +3,7 @@ import plistlib
 from unittest.mock import call, patch
 
 from django.test import TestCase
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from realms.models import RealmGroup, RealmUserGroupMembership
 
@@ -240,6 +241,39 @@ class MDMInventoryTestCase(TestCase):
         self.assertTrue(mt_qs.filter(tag=unmanaged_tag).exists())
         self.assertFalse(mt_qs.filter(tag=tag_to_remove).exists())
 
+    def _deleted_realm_user_tags(self):
+        serial_number = self.enrolled_device.serial_number
+        # the memberships stay, to check that the deletion alone removes the tags
+        group = RealmGroup.objects.create(realm=self.realm, display_name=get_random_string(12))
+        RealmUserGroupMembership.objects.create(user=self.realm_user, group=group)
+        tag_not_added = Tag.objects.create(name=get_random_string(12))
+        RealmGroupTagMapping.objects.create(realm_group=group, tag=tag_not_added)
+        tag_removed = Tag.objects.create(name=get_random_string(12))
+        RealmGroupTagMapping.objects.create(realm_group=group, tag=tag_removed)
+        MachineTag.objects.create(serial_number=serial_number, tag=tag_removed)
+        unmanaged_tag = Tag.objects.create(name=get_random_string(12))
+        MachineTag.objects.create(serial_number=serial_number, tag=unmanaged_tag)
+        self.realm_user.deleted_at = timezone.now()
+        self.realm_user.save()
+        return serial_number, tag_removed, unmanaged_tag
+
+    def _assert_deleted_realm_user_tags(self, post_event, serial_number, tag_removed, unmanaged_tag):
+        self.assertEqual(
+            [c.args[0].payload for c in post_event.call_args_list],
+            [{'action': 'removed', 'tag': {'name': tag_removed.name, 'pk': tag_removed.pk}}]
+        )
+        self.assertEqual(
+            list(MachineTag.objects.filter(serial_number=serial_number).values_list("tag", flat=True)),
+            [unmanaged_tag.pk]
+        )
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_update_realm_tags_deleted_realm_user(self, post_event):
+        serial_number, tag_removed, unmanaged_tag = self._deleted_realm_user_tags()
+        with self.captureOnCommitCallbacks(execute=True):
+            update_realm_tags(self.realm, None)
+        self._assert_deleted_realm_user_tags(post_event, serial_number, tag_removed, unmanaged_tag)
+
     @patch("zentral.contrib.mdm.inventory.logger.error")
     def test_realm_group_members_updated_missing_realm_receiver_error(self, logger_error):
         sentinel = object()
@@ -355,3 +389,10 @@ class MDMInventoryTestCase(TestCase):
         self.assertTrue(mt_qs.filter(tag=tag_already_present).exists())
         self.assertTrue(mt_qs.filter(tag=unmanaged_tag).exists())
         self.assertFalse(mt_qs.filter(tag=tag_to_remove).exists())
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_update_realm_user_machine_tags_deleted_realm_user(self, post_event):
+        serial_number, tag_removed, unmanaged_tag = self._deleted_realm_user_tags()
+        with self.captureOnCommitCallbacks(execute=True):
+            update_realm_user_machine_tags(self.realm_user, serial_number, None)
+        self._assert_deleted_realm_user_tags(post_event, serial_number, tag_removed, unmanaged_tag)

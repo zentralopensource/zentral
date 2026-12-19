@@ -285,7 +285,7 @@ class AddRealmUserToGroupView(LocalSuperuserRequiredMixin, FormView):
     form_class = AddRealmUserToGroupForm
 
     def get_object(self):
-        self.realm_user = get_object_or_404(RealmUser, pk=self.kwargs["pk"])
+        self.realm_user = get_object_or_404(RealmUser.objects.not_deleted(), pk=self.kwargs["pk"])
 
     def get_context_data(self, **kwargs):
         self.get_object()

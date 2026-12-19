@@ -116,8 +116,12 @@ class SingleResourceSCIMView(SCIMView):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        queryset = self.get_queryset()
+        if request.method != "GET":
+            # a PUT saves the whole resource: without the lock, it could undo a concurrent DELETE
+            queryset = queryset.select_for_update(of=("self",))
         try:
-            self.resource = self.get_queryset().get(pk=self.kwargs["pk"])
+            self.resource = queryset.get(pk=self.kwargs["pk"])
         except self.model_class.DoesNotExist:
             raise NotFound(detail=f"{self.get_resource_type()} not found.")
 
@@ -283,7 +287,7 @@ class UserMixin:
     serializer = SCIMUser
 
     def get_queryset(self):
-        queryset = super().get_queryset().select_related("realm")
+        queryset = super().get_queryset().not_deleted().select_related("realm")
         if self.request.method == "GET":
             queryset = queryset.prefetch_related("realmemail_set", "groups")
         return queryset
@@ -342,7 +346,9 @@ class UsersView(UserMixin, MultipleResourcesSCIMView):
 
 
 class UserView(UserMixin, SingleResourceSCIMView):
-    pass
+    def delete(self, request, *args, **kwargs):
+        self.serializer(realm=self.realm, resource=self.resource, request=request).delete()
+        return HttpResponse(status=204)
 
 
 # Groups

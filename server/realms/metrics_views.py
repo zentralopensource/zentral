@@ -61,6 +61,7 @@ class MetricsView(BasePrometheusMetricsView):
                 "count(*) "
                 "from realms_realmuser ru "
                 "join realms_realm r on r.uuid = ru.realm_id "
+                "where ru.deleted_at is null "
                 "group by r.name, 2, ru.scim_active"
             )
             for realm, scim_managed, scim_active, count in cursor.fetchall():

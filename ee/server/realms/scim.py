@@ -101,7 +101,9 @@ class SCIMGroup(serializers.Serializer):
             users_added = len(
                 RealmUserGroupMembership.objects.bulk_create((
                     RealmUserGroupMembership(user=user, group=self.resource)
-                    for user in RealmUser.objects.filter(realm=realm, pk__in=pk_list).exclude(groups=self.resource)
+                    for user in (RealmUser.objects.not_deleted()
+                                                  .filter(realm=realm, pk__in=pk_list)
+                                                  .exclude(groups=self.resource))
                 ))
             )
             members_updated |= users_added > 0
@@ -209,7 +211,7 @@ class SCIMUser(serializers.Serializer):
 
     def validate_externalId(self, value):
         if value:
-            qs = RealmUser.objects.filter(realm=self.realm, scim_external_id=value)
+            qs = RealmUser.objects.not_deleted().filter(realm=self.realm, scim_external_id=value)
             if self.resource:
                 qs = qs.exclude(pk=self.resource.pk)
             if qs.exists():
@@ -220,7 +222,7 @@ class SCIMUser(serializers.Serializer):
 
     def validate_userName(self, value):
         if value:
-            qs = RealmUser.objects.filter(realm=self.realm, username=value)
+            qs = RealmUser.objects.not_deleted().filter(realm=self.realm, username=value)
             if self.resource:
                 qs = qs.exclude(pk=self.resource.pk)
             if qs.exists():
@@ -378,3 +380,14 @@ class SCIMUser(serializers.Serializer):
         if user:
             self.update_user(user, realm_user_values)
         return self.resource
+
+    def delete(self):
+        user = self.resource.get_user_for_update()
+        self.resource.scim_active = False
+        self.resource.deleted_at = self.resource.scim_updated_at = timezone.now()
+        self.resource.save()
+        memberships_deleted, _ = RealmUserGroupMembership.objects.filter(user=self.resource).delete()
+        if memberships_deleted:
+            realm_group_members_updated.send_robust(self.__class__, realm=self.realm, request=self.request)
+        if user:
+            self.update_user(user)

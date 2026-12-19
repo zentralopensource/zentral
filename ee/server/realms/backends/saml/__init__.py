@@ -170,10 +170,7 @@ class SAMLRealmBackend(BaseBackend):
         else:
             from realms.models import RealmUser
 
-            realm_user, _ = RealmUser.objects.update_or_create(
-                realm=self.instance, username=username, defaults=realm_user_defaults
-            )
-            return realm_user
+            return RealmUser.objects.update_or_create_from_login(self.instance, username, realm_user_defaults)
 
     @staticmethod
     def get_form_class():

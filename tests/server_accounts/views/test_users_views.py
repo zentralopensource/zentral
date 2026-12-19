@@ -381,6 +381,16 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertContains(response, superuser_realm_user.get_absolute_url(), count=1)
         self.assertContains(response, conflict_realm_user.get_absolute_url(), count=2)
 
+    def test_user_list_deleted_realm_user(self):
+        deleted_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        self.login("accounts.view_user", "realms.view_realmuser")
+        response = self.client.get(reverse("accounts:users"))
+        self.assertContains(response, deleted_realm_user.get_absolute_url(), count=1)
+        self.assertNotContains(response, "SCIM inactive")
+        self.assertContains(response, "\n                deleted\n", count=1)
+
     def test_user_list_realm_users_without_the_realm_user_permission(self):
         self._force_realm_user(email=self.superuser.email, scim_active=False)
         self.login("accounts.view_user")
@@ -458,6 +468,15 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertEqual(response.context["realm_users"], [])
         self.assertContains(response, "Realm users (0)")
         self.assertNotContains(response, "SCIM active?")
+
+    def test_view_user_deleted_realm_user(self):
+        deleted_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        self.login("accounts.view_user", "realms.view_realmuser")
+        response = self.client.get(reverse("accounts:user", args=(self.user.pk,)))
+        self.assertEqual(response.context["realm_users"], [deleted_realm_user])
+        self.assertContains(response, f"{deleted_realm_user.username}</a> (deleted)</td>", count=1)
 
     def test_view_user_realm_users_service_account(self):
         self.login("accounts.view_user", "realms.view_realmuser")

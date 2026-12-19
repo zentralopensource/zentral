@@ -227,8 +227,9 @@ class BallotBox:
         return Ballot.objects.filter(
             # same realm user
             Q(realm_user=self.voter.realm_user)
-            # same realm user username (if different realms are configured)
-            | Q(realm_user__username=self.voter.realm_user.username),
+            # same realm user username (if different realms are configured).
+            # A deleted realm user can have the username of a new realm user: another person.
+            | Q(realm_user__username=self.voter.realm_user.username, realm_user__deleted_at__isnull=True),
             target=self.target,
             replaced_by__isnull=True
         ).order_by("-created_at").first()  # TODO filter, ordering & first needed because of the migration. Remove ?

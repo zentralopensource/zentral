@@ -49,7 +49,7 @@
         {{ obj.realm }}
         {% endif %}
       </td>
-      <td><a href="{{ obj.get_absolute_url }}">{{ obj.username }}</a></td>
+      <td><a href="{{ obj.get_absolute_url }}">{{ obj.username }}</a>{% if obj.deleted_at %} (deleted){% endif %}</td>
       <td>{{ obj.email|default:"-" }}</td>
       <td>{{ obj.first_name|default:"-" }}</td>
       <td>{{ obj.last_name|default:"-" }}</td>

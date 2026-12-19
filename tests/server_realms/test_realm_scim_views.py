@@ -13,7 +13,11 @@ from rest_framework.request import Request
 
 from accounts.models import APIToken, User
 from tests.zentral_test_utils.login_case import LoginCase
-from realms.models import RealmGroup, RealmUser, RealmUserGroupMembership
+from realms.models import RealmAuthenticationSession, RealmGroup, RealmUser, RealmUserGroupMembership
+from tests.mdm.utils import force_dep_enrollment_session
+from zentral.contrib.inventory.models import MachineTag, MetaBusinessUnit, Tag
+from zentral.contrib.mdm.inventory import update_realm_tags
+from zentral.contrib.mdm.models import RealmGroupTagMapping
 from .utils import force_realm, force_realm_group, force_realm_user, force_user
 
 
@@ -1367,6 +1371,181 @@ class RealmViewsTestCase(TestCase, LoginCase):
         }
         expected_response["groups"].sort(key=lambda d: d["value"])
         self.assertEqual(response_json, expected_response)
+
+    # delete user
+
+    def _delete_user(self, realm_user):
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        return self.delete(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)))
+
+    def _user_data(self, username=None, external_id=None):
+        username = username or get_random_string(12)
+        return {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+                "externalId": external_id or get_random_string(12),
+                "userName": username,
+                "name": {"givenName": get_random_string(12), "familyName": get_random_string(12)},
+                "emails": [{"primary": True, "type": "work", "value": f"{username}@zentral.com"}],
+                "active": True}
+
+    def test_user_delete_unauthorized(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        response = self.delete(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                               include_token=False)
+        self.assertEqual(response.status_code, 401)
+
+    def test_user_delete_permission_denied(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_permissions(*LEGACY_REALM_PERMS)
+        response = self.delete(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)))
+        self.assertEqual(response.status_code, 403)
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.deleted_at)
+
+    def test_user_delete_not_found(self):
+        self.set_provision_realm()
+        response = self.delete(reverse("realms_public:scim_user", args=(self.realm.pk, uuid.uuid4())))
+        self.assertEqual(response.status_code, 404)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_user_delete(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, realm_user = force_realm_user(realm=self.realm, group=group, email_count=1)
+        external_id = realm_user.scim_external_id
+        scim_updated_at = realm_user.scim_updated_at
+        user_to_update = force_user(username=realm_user.username, active=True, remote=True)
+        ras = RealmAuthenticationSession.objects.create(realm=self.realm, user=realm_user,
+                                                        callback="realms.utils.test_callback")
+        response = self._delete_user(realm_user)
+        self.assertEqual(response.status_code, 204)
+        realm_user.refresh_from_db()
+        self.assertFalse(realm_user.scim_active)
+        self.assertEqual(realm_user.scim_external_id, external_id)
+        self.assertEqual(realm_user.deleted_at, realm_user.scim_updated_at)
+        self.assertTrue(scim_updated_at < realm_user.deleted_at)
+        self.assertEqual(realm_user.groups.count(), 0)
+        self.assertEqual(len(update_realm_tags.call_args_list), 1)
+        self.assertEqual(update_realm_tags.call_args_list[0].args[0], self.realm)
+        user_to_update.refresh_from_db()
+        self.assertFalse(user_to_update.is_active)
+        ras.refresh_from_db()
+        self.assertEqual(ras.user, realm_user)
+        # gone from the SCIM API
+        user_url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        self.assertEqual(self.get(user_url).status_code, 404)
+        self.assertEqual(self.put(user_url, self._user_data(username=realm_user.username)).status_code, 404)
+        self.assertEqual(self.delete(user_url).status_code, 404)
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": f'userName eq "{realm_user.username}"'})
+        self.assertEqual(response.json()["totalResults"], 0)
+        realm_user.refresh_from_db()
+        self.assertIsNotNone(realm_user.deleted_at)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_user_delete_local_user(self, update_realm_tags):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user_to_update = force_user(email=realm_user.email, active=True)
+        response = self._delete_user(realm_user)
+        self.assertEqual(response.status_code, 204)
+        user_to_update.refresh_from_db()
+        self.assertFalse(user_to_update.is_active)
+        update_realm_tags.assert_not_called()
+
+    def test_user_delete_superuser_untouched(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        superuser = force_user(email=realm_user.email, active=True, superuser=True)
+        with self.assertLogs("zentral.realms.scim", "WARNING"):
+            response = self._delete_user(realm_user)
+        self.assertEqual(response.status_code, 204)
+        superuser.refresh_from_db()
+        self.assertTrue(superuser.is_active)
+
+    def test_create_user_after_delete(self):
+        _, deleted_realm_user = force_realm_user(realm=self.realm)
+        self.assertEqual(self._delete_user(deleted_realm_user).status_code, 204)
+        data = self._user_data(username=deleted_realm_user.username, external_id=deleted_realm_user.scim_external_id)
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertNotEqual(realm_user, deleted_realm_user)
+        self.assertIsNone(realm_user.deleted_at)
+        self.assertEqual(realm_user.username, deleted_realm_user.username)
+        self.assertEqual(realm_user.scim_external_id, deleted_realm_user.scim_external_id)
+        deleted_realm_user.refresh_from_db()
+        self.assertIsNotNone(deleted_realm_user.deleted_at)
+        # the SCIM API finds the new realm user only
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": f'userName eq "{realm_user.username}"'})
+        self.assertEqual(response.json()["totalResults"], 1)
+        self.assertEqual(response.json()["Resources"][0]["id"], str(realm_user.pk))
+
+    def test_update_user_put_username_and_external_id_of_deleted_user(self):
+        _, deleted_realm_user = force_realm_user(realm=self.realm)
+        self.assertEqual(self._delete_user(deleted_realm_user).status_code, 204)
+        _, realm_user = force_realm_user(realm=self.realm)
+        response = self.put(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                            self._user_data(username=deleted_realm_user.username,
+                                            external_id=deleted_realm_user.scim_external_id))
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.username, deleted_realm_user.username)
+        self.assertEqual(realm_user.scim_external_id, deleted_realm_user.scim_external_id)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_put_deleted_user_not_added(self, update_realm_tags):
+        _, deleted_realm_user = force_realm_user(realm=self.realm)
+        self.assertEqual(self._delete_user(deleted_realm_user).status_code, 204)
+        group = force_realm_group(realm=self.realm)
+        response = self.put(
+            reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+             "displayName": group.display_name,
+             "members": [{"value": str(deleted_realm_user.pk)}]}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["members"], [])
+        self.assertEqual(group.realmuser_set.count(), 0)
+        update_realm_tags.assert_not_called()
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_user_delete_removes_mdm_realm_group_tags(self, post_event):
+        group = force_realm_group(realm=self.realm)
+        tag = Tag.objects.create(name=get_random_string(12))
+        RealmGroupTagMapping.objects.create(realm_group=group, tag=tag)
+        _, deleted_realm_user = force_realm_user(realm=self.realm, group=group)
+        mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        mbu.create_enrollment_business_unit()
+        session, _, serial_number = force_dep_enrollment_session(
+            mbu, authenticated=True, completed=True, realm_user=True
+        )
+        session.realm_user = deleted_realm_user
+        session.save()
+        update_realm_tags(self.realm, None)
+        mt_qs = MachineTag.objects.filter(serial_number=serial_number, tag=tag)
+        self.assertTrue(mt_qs.exists())
+        # the IdP deletes the user
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self._delete_user(deleted_realm_user).status_code, 204)
+        self.assertFalse(mt_qs.exists())
+        session.refresh_from_db()
+        self.assertEqual(session.realm_user, deleted_realm_user)
+        # the IdP creates a user with the same username, and adds it to the group
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                             self._user_data(username=deleted_realm_user.username))
+        self.assertEqual(response.status_code, 201)
+        realm_user_pk = response.json()["id"]
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.put(
+                reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+                 "displayName": group.display_name,
+                 "members": [{"value": realm_user_pk}]}
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["members"][0]["value"], realm_user_pk)
+        # the device of the deleted user does not get the tag
+        self.assertFalse(mt_qs.exists())
 
     # get all groups
 

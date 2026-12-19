@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from django.contrib.auth.models import Group
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from ldap import LDAPError
 
@@ -1308,6 +1309,18 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertContains(response, "User (1)")
         self.assertNotContains(response, "We didn't find any item related to your search")
 
+    def test_realm_users_deleted(self):
+        self.login("realms.view_realmuser")
+        realm, deleted_user = force_realm_user()
+        deleted_user.deleted_at = timezone.now()
+        deleted_user.save()
+        _, user = force_realm_user(realm=realm, username=deleted_user.username)
+        response = self.client.get(reverse("realms:users"), {"q": user.username})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, deleted_user.get_absolute_url())
+        self.assertContains(response, user.get_absolute_url())
+        self.assertContains(response, " (deleted)", count=1)
+
     def test_realm_users_no_results(self):
         self.login("realms.view_realmuser")
         _, user = force_realm_user()
@@ -1394,6 +1407,24 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertContains(response, "<td>SCIM active?</td>\n        <td>-</td>", html=False)
         self.assertNotContains(response, "ago</span>")
 
+    def test_realm_user_deleted(self):
+        _, user = force_realm_user()
+        user.deleted_at = timezone.now()
+        user.save()
+        self._promote_ui_user_to_superuser()
+        self.login("realms.view_realmuser")
+        response = self.client.get(reverse("realms:user", args=(user.pk,)))
+        self.assertContains(response, "<td>Deleted</td>", html=False)
+        self.assertNotContains(response, reverse("realms:add_user_to_group", args=(user.pk,)))
+
+    def test_realm_user_not_deleted(self):
+        _, user = force_realm_user()
+        self._promote_ui_user_to_superuser()
+        self.login("realms.view_realmuser")
+        response = self.client.get(reverse("realms:user", args=(user.pk,)))
+        self.assertNotContains(response, "<td>Deleted</td>", html=False)
+        self.assertContains(response, reverse("realms:add_user_to_group", args=(user.pk,)))
+
     def test_realm_user_no_group_realm_links(self):
         group = force_realm_group()
         _, user = force_realm_user(realm=group.realm, group=group)
@@ -1439,6 +1470,20 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.login("realms.view_realmuser")
         response = self.client.get(reverse("realms:add_user_to_group", args=(user.pk,)))
         self.assertEqual(response.status_code, 403)
+
+    def test_add_deleted_realm_user_to_group_404(self):
+        group = force_realm_group()
+        _, user = force_realm_user(realm=group.realm)
+        user.deleted_at = timezone.now()
+        user.save()
+        self._promote_ui_user_to_superuser()
+        self.login("realms.change_realmgroup")
+        response = self.client.get(reverse("realms:add_user_to_group", args=(user.pk,)))
+        self.assertEqual(response.status_code, 404)
+        response = self.client.post(reverse("realms:add_user_to_group", args=(user.pk,)),
+                                    {"realm_group": group.pk})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(user.groups.count(), 0)
 
     def test_add_realm_user_to_group_get(self):
         existing_group = force_realm_group()

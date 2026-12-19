@@ -2,6 +2,7 @@ import plistlib
 from unittest.mock import Mock, patch
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from zentral.contrib.mdm.crypto import verify_signed_payload
 from zentral.contrib.mdm.events import UserEnrollmentRequestEvent
@@ -90,6 +91,23 @@ class MDMUserEnrollmentPublicViewsTestCase(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertAbort(post_event, "Invalid access token")
+
+    def test_enroll_user_deleted_realm_user(self, post_event):
+        enrollment = force_user_enrollment(self.mbu, self.realm)
+        _, realm_user = force_realm_user(self.realm)
+        enrollment_session = UserEnrollmentSession.objects.create_from_user_enrollment(enrollment)
+        enrollment_session.set_account_driven_authenticated_status(realm_user)
+        # the IdP deletes the realm user after the authentication
+        realm_user.deleted_at = timezone.now()
+        realm_user.save()
+        response = self.client.post(
+            reverse("mdm_public:enroll_user", args=(enrollment.enrollment_secret.secret,)),
+            headers={"Authorization": f"Bearer {enrollment_session.access_token}"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertAbort(post_event, "realm user deleted")
+        enrollment_session.refresh_from_db()
+        self.assertEqual(enrollment_session.status, UserEnrollmentSession.ACCOUNT_DRIVEN_AUTHENTICATED)
 
     def test_enroll_user(self, post_event):
         display_name = get_random_string(12)

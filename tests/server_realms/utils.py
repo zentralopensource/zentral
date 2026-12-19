@@ -110,10 +110,11 @@ def force_realm_user(
     realm=None,
     email_count=0,
     group=None,
+    username=None,
 ):
     if not realm:
         realm = force_realm()
-    username = get_random_string(12)
+    username = username or get_random_string(12)
     email = f"{username}@zentral.com"
     realm_user = RealmUser.objects.create(
         realm=realm,

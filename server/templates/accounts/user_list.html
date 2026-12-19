@@ -55,7 +55,7 @@
             {% for realm_user in managed_user.realm_users %}
             <div>
                 <a href="{{ realm_user.get_absolute_url }}">{{ realm_user.realm }} / {{ realm_user.username }}</a>
-                {% if realm_user.scim_updated_at and not realm_user.scim_active %}SCIM inactive{% endif %}
+                {% if realm_user.deleted_at %}deleted{% elif realm_user.scim_updated_at and not realm_user.scim_active %}SCIM inactive{% endif %}
             </div>
             {% endfor %}
         </td>

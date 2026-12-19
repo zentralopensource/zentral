@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from asn1crypto import cms
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from realms.models import RealmAuthenticationSession
 from zentral.contrib.inventory.models import MetaBusinessUnit
@@ -77,6 +78,24 @@ class MDMOTAEnrollmentPublicViewsTestCase(TestCase):
         profile = plistlib.loads(profile_data)
         self.assertEqual(profile["PayloadContent"]["URL"], "https://zentral/public/mdm/ota_session_enroll/")
         self.assertEqual(profile["PayloadOrganization"], enrollment.display_name)
+
+    def test_ota_enrollment_enroll_deleted_realm_user_redirect(self, post_event):
+        realm, realm_user = force_realm_user()
+        enrollment = force_ota_enrollment(self.mbu, realm=realm)
+        ras = RealmAuthenticationSession.objects.create(realm=realm, user=realm_user,
+                                                        callback="realms.utils.test_callback")
+        request = Mock()
+        request.session = self.client.session
+        ota_enroll_callback(request, ras, enrollment.pk)
+        request.session.save()
+        # the IdP deletes the user before the next request
+        realm_user.deleted_at = timezone.now()
+        realm_user.save()
+        response = self.client.get(reverse("mdm_public:ota_enrollment_enroll", args=(enrollment.pk,)))
+        self.assertEqual(response.status_code, 302)
+        new_ras = RealmAuthenticationSession.objects.filter(realm=realm).exclude(pk=ras.pk).get()
+        self.assertRedirects(response, f"/public/realms/{realm.pk}/ldap/{new_ras.pk}/login/")
+        self.assertFalse(OTAEnrollmentSession.objects.filter(realm_user=realm_user).exists())
 
     # ota_enroll
 

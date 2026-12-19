@@ -75,11 +75,19 @@
           {% endif %}
         </td>
       </tr>
+      {% if object.deleted_at %}
+      <tr>
+        <td>Deleted</td>
+        <td>
+          <span title="{{ object.deleted_at|date:'DATETIME_FORMAT' }}">{{ object.deleted_at|timesince }} ago</span>
+        </td>
+      </tr>
+      {% endif %}
       {% with object.groups_with_types as groups_with_types %}
       <tr>
         <td>
           Group{{ groups_with_types|length|pluralize }} ({{ groups_with_types|length }})
-          {% if request|local_superuser %}
+          {% if request|local_superuser and not object.deleted_at %}
           <a class="btn btn-link" href="{% url 'realms:add_user_to_group' object.pk %}">
             <i class="bi bi-plus-circle"></i>
           </a>

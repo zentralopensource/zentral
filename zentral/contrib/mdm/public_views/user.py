@@ -70,6 +70,9 @@ class EnrollUserView(PostEventMixin, View):
                 )
             except UserEnrollmentSession.DoesNotExist:
                 self.abort("Invalid access token")
+            if user_enrollment_session.realm_user.deleted_at:
+                # the IdP deleted the realm user after the authentication
+                self.abort("realm user deleted")
             user_enrollment_session.set_started_status()
             configuration_profile = build_mdm_configuration_profile(user_enrollment_session)
             configuration_profile_filename = "zentral_mdm"

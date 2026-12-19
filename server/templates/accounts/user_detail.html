@@ -138,7 +138,7 @@
   <tbody>
     {% for realm_user in realm_users %}
     <tr>
-      <td><a href="{{ realm_user.get_absolute_url }}">{{ realm_user.realm }} / {{ realm_user.username }}</a></td>
+      <td><a href="{{ realm_user.get_absolute_url }}">{{ realm_user.realm }} / {{ realm_user.username }}</a>{% if realm_user.deleted_at %} (deleted){% endif %}</td>
       {% if realm_user.scim_updated_at %}
       <td>{{ realm_user.scim_active|yesno }}</td>
       <td><span title="{{ realm_user.scim_updated_at|date:'DATETIME_FORMAT' }}">{{ realm_user.scim_updated_at|timesince }} ago</span></td>
