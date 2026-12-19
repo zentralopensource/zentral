@@ -18,6 +18,7 @@ from tests.mdm.utils import force_dep_enrollment_session
 from zentral.contrib.inventory.models import MachineTag, MetaBusinessUnit, Tag
 from zentral.contrib.mdm.inventory import update_realm_tags
 from zentral.contrib.mdm.models import RealmGroupTagMapping
+from zentral.core.events.base import AuditEvent
 from .utils import force_realm, force_realm_group, force_realm_user, force_user
 
 
@@ -2115,6 +2116,275 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(len(args), 2)
         self.assertEqual(args[0], self.realm)
         self.assertIsInstance(args[1], Request)
+
+    # audit events
+
+    def _audit_events(self, method, *args):
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.captureOnCommitCallbacks(execute=True):
+            response = getattr(self, method)(*args)
+        return response, [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], AuditEvent)]
+
+    def _assert_audit_event(self, event, action, instance, objects, prev_value=None):
+        expected_object = {"model": instance._meta.label_lower, "pk": str(instance.pk)}
+        if prev_value:
+            expected_object["prev_value"] = prev_value
+        if action != "deleted":
+            expected_object["new_value"] = instance.serialize_for_event()
+        self.assertEqual(event.payload, {"action": action, "object": expected_object})
+        metadata = event.metadata.serialize()
+        self.assertEqual(metadata["objects"], objects)
+        self.assertEqual(sorted(metadata["tags"]), sorted([instance._meta.app_label, "zentral"]))
+        self.assertEqual(metadata["request"]["user"]["id"], self.service_account.pk)
+
+    @staticmethod
+    def _membership_objects(membership):
+        return {"realms_realm_group": [str(membership.group.pk)],
+                "realm_user": [str(membership.user.pk)],
+                "realms_realm_user_group_membership": [str(membership.pk)]}
+
+    def test_create_user_audit_events(self):
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        data = self._user_data()
+        user = force_user(username=data["userName"], active=False, remote=True)
+        user_prev_value = user.serialize_for_event()
+        response, events = self._audit_events("post", reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(events), 2)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self._assert_audit_event(events[0], "created", realm_user, {"realm_user": [str(realm_user.pk)]})
+        self.assertEqual(events[0].payload["object"]["new_value"]["scim_external_id"], data["externalId"])
+        self.assertTrue(events[0].payload["object"]["new_value"]["scim_active"])
+        user.refresh_from_db()
+        self._assert_audit_event(events[1], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
+        self.assertFalse(user_prev_value["is_active"])
+        self.assertTrue(events[1].payload["object"]["new_value"]["is_active"])
+
+    def test_update_user_put_audit_events(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        realm_user_prev_value = realm_user.serialize_for_event()
+        user = force_user(username=realm_user.username, active=True, remote=True)
+        user_prev_value = user.serialize_for_event()
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        data = self._user_data(username=realm_user.username, external_id=realm_user.scim_external_id)
+        data["active"] = False
+        response, events = self._audit_events(
+            "put", reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)), data
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(events), 2)
+        realm_user.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", realm_user, {"realm_user": [str(realm_user.pk)]},
+                                 realm_user_prev_value)
+        self.assertTrue(realm_user_prev_value["scim_active"])
+        self.assertFalse(events[0].payload["object"]["new_value"]["scim_active"])
+        user.refresh_from_db()
+        self._assert_audit_event(events[1], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
+        self.assertEqual(events[1].payload["object"]["new_value"]["first_name"], data["name"]["givenName"])
+        self.assertFalse(events[1].payload["object"]["new_value"]["is_active"])
+
+    def test_update_user_put_restored_email_audit_event(self):
+        # a deactivation with an email that another Zentral user has: the realm user keeps its email
+        _, realm_user = force_realm_user(realm=self.realm)
+        email = realm_user.email
+        realm_user_prev_value = realm_user.serialize_for_event()
+        force_user(username=realm_user.username, remote=True)
+        other_user = force_user()
+        with self.assertLogs("zentral.realms.scim", level="WARNING"):
+            response, events = self._audit_events(
+                "_put_update_user", realm_user, realm_user.username, other_user.email, False
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(events), 2)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.email, email)
+        self._assert_audit_event(events[0], "updated", realm_user, {"realm_user": [str(realm_user.pk)]},
+                                 realm_user_prev_value)
+        self.assertEqual(events[0].payload["object"]["new_value"]["email"], email)
+
+    def test_update_user_put_superuser_audit_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        force_user(username=realm_user.username, active=True, superuser=True)
+        with self.assertLogs("zentral.realms.scim", level="WARNING"):
+            response, events = self._audit_events(
+                "_put_update_user", realm_user, realm_user.username, realm_user.email, False
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([e.payload["object"]["model"] for e in events], ["realms.realmuser"])
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_user_delete_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, realm_user = force_realm_user(realm=self.realm, group=group)
+        membership = RealmUserGroupMembership.objects.get(user=realm_user, group=group)
+        membership_prev_value = membership.serialize_for_event()
+        realm_user_prev_value = realm_user.serialize_for_event()
+        user = force_user(username=realm_user.username, active=True, remote=True)
+        user_prev_value = user.serialize_for_event()
+        response, events = self._audit_events("_delete_user", realm_user)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(len(events), 3)
+        realm_user.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", realm_user, {"realm_user": [str(realm_user.pk)]},
+                                 realm_user_prev_value)
+        self.assertIsNone(realm_user_prev_value["deleted_at"])
+        self.assertEqual(events[0].payload["object"]["new_value"]["deleted_at"], realm_user.deleted_at.isoformat())
+        self.assertFalse(events[0].payload["object"]["new_value"]["scim_active"])
+        self._assert_audit_event(events[1], "deleted", membership, self._membership_objects(membership),
+                                 membership_prev_value)
+        user.refresh_from_db()
+        self._assert_audit_event(events[2], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
+        self.assertFalse(events[2].payload["object"]["new_value"]["is_active"])
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_create_group_audit_events(self, update_realm_tags):
+        _, realm_user = force_realm_user(realm=self.realm)
+        child_group = force_realm_group(realm=self.realm)
+        child_group_prev_value = child_group.serialize_for_event()
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "post", reverse("realms_public:scim_groups", args=(self.realm.pk,)),
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+             "displayName": get_random_string(12),
+             "members": [{"value": str(realm_user.pk)}, {"value": str(child_group.pk)}]}
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(events), 3)
+        group = RealmGroup.objects.get(pk=response.json()["id"])
+        self._assert_audit_event(events[0], "created", group, {"realms_realm_group": [str(group.pk)]})
+        self.assertTrue(events[0].payload["object"]["new_value"]["scim_managed"])
+        child_group.refresh_from_db()
+        self._assert_audit_event(events[1], "updated", child_group, {"realms_realm_group": [str(child_group.pk)]},
+                                 child_group_prev_value)
+        self.assertIsNone(child_group_prev_value["parent"])
+        self.assertEqual(events[1].payload["object"]["new_value"]["parent"]["pk"], str(group.pk))
+        membership = RealmUserGroupMembership.objects.get(user=realm_user, group=group)
+        self._assert_audit_event(events[2], "created", membership, self._membership_objects(membership))
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_put_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        group.scim_managed = False
+        group.save()
+        group_prev_value = group.serialize_for_event()
+        removed_child_group = force_realm_group(realm=self.realm, parent=group)
+        removed_child_group_prev_value = removed_child_group.serialize_for_event()
+        added_child_group = force_realm_group(realm=self.realm)
+        added_child_group_prev_value = added_child_group.serialize_for_event()
+        _, removed_realm_user = force_realm_user(realm=self.realm, group=group)
+        removed_membership = RealmUserGroupMembership.objects.get(user=removed_realm_user, group=group)
+        removed_membership_prev_value = removed_membership.serialize_for_event()
+        _, kept_realm_user = force_realm_user(realm=self.realm, group=group)
+        _, added_realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "put", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+             "displayName": group.display_name,
+             "members": [{"value": str(added_child_group.pk)},
+                         {"value": str(kept_realm_user.pk)},
+                         {"value": str(added_realm_user.pk)}]}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(events), 5)
+        group.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", group, {"realms_realm_group": [str(group.pk)]},
+                                 group_prev_value)
+        self.assertFalse(group_prev_value["scim_managed"])
+        self.assertTrue(events[0].payload["object"]["new_value"]["scim_managed"])
+        added_child_group.refresh_from_db()
+        self._assert_audit_event(events[1], "updated", added_child_group,
+                                 {"realms_realm_group": [str(added_child_group.pk)]},
+                                 added_child_group_prev_value)
+        self.assertEqual(events[1].payload["object"]["new_value"]["parent"]["pk"], str(group.pk))
+        removed_child_group.refresh_from_db()
+        self._assert_audit_event(events[2], "updated", removed_child_group,
+                                 {"realms_realm_group": [str(removed_child_group.pk)]},
+                                 removed_child_group_prev_value)
+        self.assertIsNone(events[2].payload["object"]["new_value"]["parent"])
+        added_membership = RealmUserGroupMembership.objects.get(user=added_realm_user, group=group)
+        self._assert_audit_event(events[3], "created", added_membership, self._membership_objects(added_membership))
+        self._assert_audit_event(events[4], "deleted", removed_membership,
+                                 self._membership_objects(removed_membership),
+                                 removed_membership_prev_value)
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_group_delete_audit_events(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        group_prev_value = group.serialize_for_event()
+        child_group = force_realm_group(realm=self.realm, parent=group)
+        child_group_prev_value = child_group.serialize_for_event()
+        _, realm_user = force_realm_user(realm=self.realm, group=group)
+        membership = RealmUserGroupMembership.objects.get(user=realm_user, group=group)
+        membership_prev_value = membership.serialize_for_event()
+        self.set_provision_realm()
+        response, events = self._audit_events(
+            "delete", reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(RealmGroup.objects.filter(pk=group.pk).exists())
+        self.assertEqual(len(update_realm_tags.call_args_list), 1)
+        self.assertEqual(len(events), 3)
+        child_group.refresh_from_db()
+        self._assert_audit_event(events[0], "updated", child_group, {"realms_realm_group": [str(child_group.pk)]},
+                                 child_group_prev_value)
+        self.assertIsNone(events[0].payload["object"]["new_value"]["parent"])
+        self._assert_audit_event(events[1], "deleted", membership, self._membership_objects(membership),
+                                 membership_prev_value)
+        self._assert_audit_event(events[2], "deleted", group, {"realms_realm_group": [str(group.pk)]},
+                                 group_prev_value)
+
+    def test_no_audit_events(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        group = force_realm_group(realm=self.realm)
+        user_url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        group_url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        users_url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        groups_url = reverse("realms_public:scim_groups", args=(self.realm.pk,))
+        group_data = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+                      "displayName": get_random_string(12)}
+        for method, url, data in (("post", users_url, self._user_data()),
+                                  ("put", user_url, self._user_data()),
+                                  ("delete", user_url, None),
+                                  ("post", groups_url, group_data),
+                                  ("put", group_url, group_data),
+                                  ("delete", group_url, None)):
+            with self.subTest(method=method, url=url):
+                with self.assertLogs("zentral.pbac.utils", "WARNING"):
+                    response, events = self._audit_events(method, url, data)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(events, [])
+        self.set_provision_realm()
+        for method, url, data, status_code in (
+            ("post", users_url, {"userName": get_random_string(12)}, 400),
+            ("post", users_url, self._user_data(username=realm_user.username), 409),
+            ("put", user_url, {"userName": get_random_string(12)}, 400),
+            ("post", groups_url, {"displayName": get_random_string(12)}, 400),
+            ("post", groups_url, group_data | {"displayName": group.display_name}, 409),
+            ("delete", reverse("realms_public:scim_user", args=(self.realm.pk, uuid.uuid4())), None, 404),
+            ("put", group_url, {"displayName": get_random_string(12)}, 400),
+            ("delete", reverse("realms_public:scim_group", args=(self.realm.pk, uuid.uuid4())), None, 404),
+        ):
+            with self.subTest(method=method, url=url, status_code=status_code):
+                response, events = self._audit_events(method, url, data)
+                self.assertEqual(response.status_code, status_code)
+                self.assertEqual(events, [])
+
+    def test_update_user_put_conflict_no_audit_events(self):
+        # SCIM writes the realm user, then refuses the write of the Zentral user: the transaction rolls back
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(username=realm_user.username, remote=True)
+        other_user = force_user()
+        response, events = self._audit_events("_put_update_user", realm_user, realm_user.username,
+                                              other_user.email, True)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(events, [])
+        user.refresh_from_db()
+        self.assertNotEqual(user.email, other_user.email)
 
     # provisionRealm
 

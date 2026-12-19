@@ -4,10 +4,21 @@ from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.exceptions import APIException
 from accounts.models import User
+from zentral.core.events.base import AuditEvent
+from zentral.utils.views import post_audit_event, post_delete_audit_event
 from .models import realm_group_members_updated, RealmEmail, RealmGroup, RealmUser, RealmUserGroupMembership
 
 
 logger = logging.getLogger("zentral.realms.scim")
+
+
+def delete_memberships(request, memberships):
+    # the lock skips a membership that a concurrent request deleted: only that request posts its event
+    memberships = list(memberships.select_related("user__realm", "group__realm").select_for_update(of=("self",)))
+    for membership in memberships:
+        post_delete_audit_event(request, membership)
+    RealmUserGroupMembership.objects.filter(pk__in=[m.pk for m in memberships]).delete()
+    return len(memberships)
 
 
 class SCIMException(APIException):
@@ -78,38 +89,45 @@ class SCIMGroup(serializers.Serializer):
                 )
         return value
 
+    @staticmethod
+    def locked_groups():
+        return RealmGroup.objects.select_related("realm", "parent__realm").select_for_update(of=("self",))
+
+    def set_group_parent(self, group, parent):
+        prev_value = group.serialize_for_event()
+        group.parent = parent
+        group.save()
+        post_audit_event(self.request, group, AuditEvent.Action.UPDATED, prev_value=prev_value)
+
     def update_members(self):
         members_updated = False
         if "members" in self.validated_data:
             pk_list = [member["value"] for member in self.validated_data.get("members", [])]
             realm = self.resource.realm
+            groups = self.locked_groups()
             # add new groups
-            groups_added = (
-                RealmGroup.objects.exclude(parent=self.resource)
-                                  .filter(realm=realm, pk__in=pk_list)
-                                  .update(parent=self.resource)
-            )
-            members_updated |= groups_added > 0
+            for group in groups.exclude(parent=self.resource).filter(realm=realm, pk__in=pk_list):
+                self.set_group_parent(group, self.resource)
+                members_updated = True
             # remove old groups
-            groups_removed = (
-                RealmGroup.objects.filter(parent=self.resource)
-                                  .exclude(pk__in=pk_list)
-                                  .update(parent=None)
-            )
-            members_updated |= groups_removed > 0
+            for group in groups.filter(parent=self.resource).exclude(pk__in=pk_list):
+                self.set_group_parent(group, None)
+                members_updated = True
             # add new users
-            users_added = len(
-                RealmUserGroupMembership.objects.bulk_create((
-                    RealmUserGroupMembership(user=user, group=self.resource)
-                    for user in (RealmUser.objects.not_deleted()
-                                                  .filter(realm=realm, pk__in=pk_list)
-                                                  .exclude(groups=self.resource))
-                ))
-            )
-            members_updated |= users_added > 0
+            memberships = RealmUserGroupMembership.objects.bulk_create((
+                RealmUserGroupMembership(user=user, group=self.resource)
+                for user in (RealmUser.objects.not_deleted()
+                                              .select_related("realm")
+                                              .filter(realm=realm, pk__in=pk_list)
+                                              .exclude(groups=self.resource))
+            ))
+            for membership in memberships:
+                post_audit_event(self.request, membership, AuditEvent.Action.CREATED)
+            members_updated |= len(memberships) > 0
             # remove old users
-            users_removed, _ = (
-                RealmUserGroupMembership.objects.filter(group=self.resource).exclude(user__pk__in=pk_list).delete()
+            users_removed = delete_memberships(
+                self.request,
+                RealmUserGroupMembership.objects.filter(group=self.resource).exclude(user__pk__in=pk_list)
             )
             members_updated |= users_removed > 0
         if members_updated:
@@ -122,18 +140,29 @@ class SCIMGroup(serializers.Serializer):
             scim_external_id=self.validated_data.get("externalId"),
             display_name=self.validated_data["displayName"],
         )
+        post_audit_event(self.request, self.resource, AuditEvent.Action.CREATED)
         self.update_members()
         return self.resource
 
     def update(self):
+        prev_value = self.resource.serialize_for_event()
         self.resource.scim_managed = True
         external_id = self.validated_data.get("externalId")
         if external_id:
             self.resource.scim_external_id = external_id
         self.resource.display_name = self.validated_data["displayName"]
         self.resource.save()
+        post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
         self.update_members()
         return self.resource
+
+    def delete(self):
+        # the IdP can send the DELETE without removing the members first
+        for group in self.locked_groups().filter(parent=self.resource):
+            self.set_group_parent(group, None)
+        delete_memberships(self.request, RealmUserGroupMembership.objects.filter(group=self.resource))
+        post_delete_audit_event(self.request, self.resource)
+        self.resource.delete()
 
 
 class SCIMUserName(serializers.Serializer):
@@ -263,6 +292,7 @@ class SCIMUser(serializers.Serializer):
             # the IdP can deactivate a local user, not activate it: the password of a local user
             # is a login outside of the IdP, and only the operator turns it back on
             attrs.append(("is_active", "scim_active"))
+        prev_value = user.serialize_for_event()
         user_updated = False
         for u_attr, ru_attr in attrs:
             val = getattr(self.resource, ru_attr)
@@ -277,6 +307,7 @@ class SCIMUser(serializers.Serializer):
                 # another write gave the email or the username to a user after the checks above
                 raise SCIMUniquenessException(detail="A Zentral user with this email or userName already exists.")
             logger.info("User %s updated with realm user %s", user.pk, self.resource.pk)
+            post_audit_event(self.request, user, AuditEvent.Action.UPDATED, prev_value=prev_value)
 
     def save(self):
         self.resource = RealmUser(
@@ -314,6 +345,7 @@ class SCIMUser(serializers.Serializer):
                 type=email["type"],
                 email=email["value"],
             )
+        post_audit_event(self.request, self.resource, AuditEvent.Action.CREATED)
 
         # update matching user
         user = self.resource.get_user_for_update()
@@ -325,6 +357,7 @@ class SCIMUser(serializers.Serializer):
         # get the account user to update before updating the realm user
         user = self.resource.get_user_for_update()
         realm_user_values = {"email": self.resource.email, "username": self.resource.username}
+        prev_value = self.resource.serialize_for_event()
 
         # key attributes
         self.resource.username = self.validated_data["userName"]
@@ -375,6 +408,8 @@ class SCIMUser(serializers.Serializer):
         self.resource.email = primary_email
         self.resource.save()
         self.resource.realmemail_set.exclude(email__in=found_emails).delete()
+        # the event serializes the realm user after the commit: update_user can restore its email or username
+        post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
 
         # update matching user
         if user:
@@ -383,10 +418,14 @@ class SCIMUser(serializers.Serializer):
 
     def delete(self):
         user = self.resource.get_user_for_update()
+        prev_value = self.resource.serialize_for_event()
         self.resource.scim_active = False
         self.resource.deleted_at = self.resource.scim_updated_at = timezone.now()
         self.resource.save()
-        memberships_deleted, _ = RealmUserGroupMembership.objects.filter(user=self.resource).delete()
+        # an update: the realm user stays
+        post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
+        memberships_deleted = delete_memberships(self.request,
+                                                 RealmUserGroupMembership.objects.filter(user=self.resource))
         if memberships_deleted:
             realm_group_members_updated.send_robust(self.__class__, realm=self.realm, request=self.request)
         if user:

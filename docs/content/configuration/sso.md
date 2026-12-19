@@ -102,6 +102,25 @@ When the IdP deletes a user with SCIM, Zentral:
 
 Zentral keeps the Realm User, because the login sessions, the MDM enrollments and the Santa ballots refer to it. Zentral never uses a deleted Realm User again. If the IdP creates a user with the same username or the same external ID later, Zentral creates a new Realm User, because it can be another person. Until then, a login with this username fails on the Realm.
 
+### SCIM audit events
+
+Each SCIM write emits `zentral_audit` events. The request of each event shows the service account of the IdP.
+
+| SCIM write | Events |
+|---|---|
+| Creation of a Realm User | `created` for the Realm User. |
+| Update of a Realm User | `updated` for the Realm User. |
+| Deletion of a Realm User | `updated` for the Realm User, because Zentral keeps it. The event shows `deleted_at` and `scim_active`. `deleted` for each Realm Group membership of the Realm User. |
+| Creation or update of a Realm Group | `created` or `updated` for the Realm Group. `created` or `deleted` for each Realm Group membership that the write adds or removes. `updated` for each child group that the write adds or removes: the event shows its `parent`. |
+| Deletion of a Realm Group | `updated` for each child group, because it loses its parent. `deleted` for each Realm Group membership. `deleted` for the Realm Group. |
+| Change of a Zentral user | `updated` for the Zentral user. The event shows `is_active`, so you can find the deactivations. |
+
+* A write that changes many members emits one event for each member.
+* An update emits an event also when it changes no attribute: SCIM saves the Realm User or the Realm Group each time.
+* The IdP can delete a Realm Group without removing its members first. Zentral emits the events of the members and of the child groups also then.
+* The deletion of a Realm Group also deletes its mappings. These deletions do not emit an event each.
+* A request that Zentral refuses emits no event.
+
 ### Create a Realm Group
 
 1. Select "Groups" from the platform settings menu in the top right corner.  
@@ -118,9 +137,9 @@ Zentral keeps the Realm User, because the login sessions, the MDM enrollments an
 5. Select the target Realm Group from the drop-down  
 6. Click Save
 
-Each change in the console of a Realm Group, of its members, of a Realm Group mapping or of a Role mapping emits a `zentral_audit` event. The event of a Role mapping links to the Realm Group and to the Role.
+Each change in the console of a Realm Group, of its members, of a Realm Group mapping or of a Role mapping emits a `zentral_audit` event. The event of a Role mapping links to the Realm Group and to the Role. The SCIM writes emit events too: see [SCIM audit events](#scim-audit-events).
 
-You can delete a Realm Group in the console only when it has no Realm Group mapping, no Role mapping and no child group. Delete the mappings first, on their own pages: each deletion emits its own event. A child group gets its parent from SCIM, so change it in the IdP. The deletion of a Realm Group does not emit an event for each of its members.
+You can delete a Realm Group in the console only when it has no Realm Group mapping, no Role mapping and no child group. Delete the mappings first, on their own pages: each deletion emits its own event. A child group gets its parent from SCIM, so change it in the IdP. The deletion of a Realm Group in the console does not emit an event for each of its members.
 
 ## Roles
 

@@ -106,6 +106,7 @@ class RealmModelsTestCase(TestCase, SerializeForEventAssertions):
              'pk': str(realm_group.pk),
              'realm': {'name': realm_group.realm.name,
                        'pk': str(realm_group.realm.pk)},
+             'scim_managed': False,
              'scim_external_id': None,
              'updated_at': realm_group.updated_at.isoformat()}
         )
@@ -146,8 +147,24 @@ class RealmModelsTestCase(TestCase, SerializeForEventAssertions):
              'username': realm_user.username,
              'email': realm_user.email,
              'first_name': realm_user.first_name,
-             'last_name': realm_user.last_name}
+             'last_name': realm_user.last_name,
+             'scim_external_id': None,
+             'scim_active': False,
+             'deleted_at': None}
         )
+
+    def test_deleted_scim_realm_user_serialize_for_event(self):
+        realm = force_realm()
+        realm.scim_enabled = True
+        realm.save()
+        _, realm_user = force_realm_user(realm=realm)
+        realm_user.deleted_at = timezone.now()
+        realm_user.save()
+        d = realm_user.serialize_for_event()
+        self.assertEqual(d["scim_external_id"], realm_user.scim_external_id)
+        self.assertTrue(d["scim_active"])
+        self.assertEqual(d["deleted_at"], realm_user.deleted_at.isoformat())
+        self.assert_serialize_for_event_is_json_native(realm_user)
 
     def test_realm_user_group_membership_serialize_for_event_keys_only(self):
         realm_group = force_realm_group()

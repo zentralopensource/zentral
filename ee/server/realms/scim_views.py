@@ -399,6 +399,6 @@ class GroupsView(GroupMixin, MultipleResourcesSCIMView):
 
 class GroupView(GroupMixin, SingleResourceSCIMView):
     def delete(self, request, *args, **kwargs):
-        self.resource.delete()
+        self.serializer(realm=self.realm, resource=self.resource, request=request).delete()
         realm_group_members_updated.send_robust(self.__class__, realm=self.realm, request=request)
         return HttpResponse(status=204)

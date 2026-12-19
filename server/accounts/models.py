@@ -141,6 +141,9 @@ class User(AbstractUser):
             return d
 
         d.update({
+            "first_name": self.first_name,
+            "last_name": self.last_name,
+            "is_active": self.is_active,
             "is_remote": self.is_remote,
             "is_service_account": self.is_service_account,
             "is_superuser": self.is_superuser,

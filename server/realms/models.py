@@ -192,6 +192,7 @@ class RealmGroup(models.Model):
         if keys_only:
             return d
         d.update({
+            "scim_managed": self.scim_managed,
             "scim_external_id": self.scim_external_id,
             "parent": self.parent.serialize_for_event(keys_only=True) if self.parent else None,
             "created_at": self.created_at.isoformat(),
@@ -348,6 +349,11 @@ class RealmUser(models.Model):
             val = getattr(self, attr)
             if val:
                 d[attr] = val
+        d.update({
+            "scim_external_id": self.scim_external_id,
+            "scim_active": self.scim_active,
+            "deleted_at": self.deleted_at.isoformat() if self.deleted_at else None,
+        })
         return d
 
 
