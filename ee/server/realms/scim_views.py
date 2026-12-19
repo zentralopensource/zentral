@@ -16,7 +16,8 @@ from realms.models import Realm, RealmGroup, RealmUser
 from realms.pbac import ProvisionRealmRequest
 from zentral.conf import api_base_url
 from .models import realm_group_members_updated
-from .scim import SCIMUser, SCIMException, SCIMGroup
+from .scim import (CORE_GROUP_SCHEMA, CORE_USER_SCHEMA, ERROR_SCHEMA, LIST_RESPONSE_SCHEMA, RESOURCE_TYPE_SCHEMA,
+                   SERVICE_PROVIDER_CONFIG_SCHEMA, SCIMUser, SCIMException, SCIMGroup)
 
 
 logger = logging.getLogger("zentral.realms.scim_views")
@@ -63,7 +64,7 @@ def scim_exception_handler(exc, context):
     response = exception_handler(exc, context)
     if response is not None:
         response.data.update({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "schemas": [ERROR_SCHEMA],
             "status": response.status_code
         })
         if isinstance(exc, SCIMException):
@@ -173,7 +174,7 @@ class MultipleResourcesSCIMView(SCIMView):
     def get(self, request, *args, **kwargs):
         self.get_resources()
         data = {
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+            "schemas": [LIST_RESPONSE_SCHEMA],
             "totalResults": self.queryset_count,
             "startIndex": self.start_index,
             "itemsPerPage": self.count,
@@ -196,15 +197,18 @@ class MultipleResourcesSCIMView(SCIMView):
 # Resource Types
 
 
+RESOURCE_TYPE_SCHEMAS = {"User": CORE_USER_SCHEMA, "Group": CORE_GROUP_SCHEMA}
+
+
 class ResourceTypeMixin:
     def serialize_resource(self, resource_type):
         return {
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
+            "schemas": [RESOURCE_TYPE_SCHEMA],
             "id": resource_type,
             "name": resource_type,
             "description": resource_type,
             "endpoint": self.get_path(f"scim_{resource_type.lower()}s"),
-            "schema": f"urn:ietf:params:scim:schemas:core:2.0:{resource_type}",
+            "schema": RESOURCE_TYPE_SCHEMAS[resource_type],
             "meta": {
                 "location": self.get_location("scim_resource_type", resource_type),
                 "resourceType": "ResourceType",
@@ -216,14 +220,14 @@ class ResourceTypesView(ResourceTypeMixin, SCIMView):
     def get(self, request, *args, **kwargs):
         return self.build_response([
             self.serialize_resource(resource_type)
-            for resource_type in ("User", "Group")
+            for resource_type in RESOURCE_TYPE_SCHEMAS
         ], status=200)
 
 
 class ResourceTypeView(ResourceTypeMixin, SCIMView):
     def get(self, request, *args, **kwargs):
         resource_type = kwargs["resource_type"]
-        if resource_type not in ("User", "Group"):
+        if resource_type not in RESOURCE_TYPE_SCHEMAS:
             raise NotFound(detail="Unknown resource type.")
         return self.build_response(
             self.serialize_resource(resource_type),
@@ -245,7 +249,7 @@ class SchemasView(SCIMView):
 class ServiceProviderConfigView(SCIMView):
     def get(self, request, *args, **kwargs):
         return self.build_response({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+            "schemas": [SERVICE_PROVIDER_CONFIG_SCHEMA],
             "patch": {
                 "supported": True,
             },
@@ -294,7 +298,7 @@ class UserMixin:
 
     def serialize_resource(self, resource, **opts):
         data = {
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "schemas": [CORE_USER_SCHEMA],
             "id": resource.pk,
             "externalId": resource.scim_external_id,
             "userName": resource.username,
@@ -360,7 +364,7 @@ class GroupMixin:
 
     def serialize_resource(self, resource, include_members=False):
         data = {
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+            "schemas": [CORE_GROUP_SCHEMA],
             "id": resource.pk,
             "externalId": resource.scim_external_id,
             "displayName": resource.display_name,

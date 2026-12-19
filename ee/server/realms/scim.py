@@ -12,6 +12,15 @@ from .models import realm_group_members_updated, RealmEmail, RealmGroup, RealmUs
 logger = logging.getLogger("zentral.realms.scim")
 
 
+CORE_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+CORE_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
+ENTERPRISE_USER_SCHEMA = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
+LIST_RESPONSE_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+RESOURCE_TYPE_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+SERVICE_PROVIDER_CONFIG_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+
+
 def delete_memberships(request, memberships):
     # the lock skips a membership that a concurrent request deleted: only that request posts its event
     memberships = list(memberships.select_related("user__realm", "group__realm").select_for_update(of=("self",)))
@@ -60,7 +69,7 @@ class SCIMGroup(serializers.Serializer):
         if isinstance(value, list):
             unsupported_schemas = (
                 set(value)
-                - {"urn:ietf:params:scim:schemas:core:2.0:Group"}
+                - {CORE_GROUP_SCHEMA}
             )
             if unsupported_schemas:
                 logger.error("Unsupported SCIM group schemas: %s", unsupported_schemas)
@@ -221,7 +230,7 @@ class SCIMUser(serializers.Serializer):
         super().__init__(*args, **kwargs)
 
     def to_internal_value(self, data):
-        enterprise_user = data.pop("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User", None)
+        enterprise_user = data.pop(ENTERPRISE_USER_SCHEMA, None)
         if enterprise_user:
             data["enterprise_user"] = enterprise_user
         return super().to_internal_value(data)
@@ -230,8 +239,7 @@ class SCIMUser(serializers.Serializer):
         if isinstance(value, list):
             unsupported_schemas = (
                 set(value)
-                - {"urn:ietf:params:scim:schemas:core:2.0:User",
-                   "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"}
+                - {CORE_USER_SCHEMA, ENTERPRISE_USER_SCHEMA}
             )
             if unsupported_schemas:
                 logger.error("Unsupported SCIM user schemas: %s", unsupported_schemas)
