@@ -1,11 +1,13 @@
 from functools import partial
 import json
 from unittest.mock import patch
+from urllib.parse import urlencode
 import uuid
 
+from django.apps import apps
 from django.contrib.auth.models import Group
 from django.db import IntegrityError, connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -14,11 +16,14 @@ from rest_framework.request import Request
 
 from accounts.models import APIToken, User
 from tests.zentral_test_utils.login_case import LoginCase
+from realms.events import SCIMRequestEvent
 from realms.models import RealmAuthenticationSession, RealmGroup, RealmUser, RealmUserGroupMembership
+from realms.scim import SCIMUser
 from tests.mdm.utils import force_dep_enrollment_session
 from zentral.contrib.inventory.models import MachineTag, MetaBusinessUnit, Tag
 from zentral.contrib.mdm.inventory import update_realm_tags
 from zentral.contrib.mdm.models import RealmGroupTagMapping
+from zentral.core.events import event_cls_from_type
 from zentral.core.events.base import AuditEvent
 from .utils import force_realm, force_realm_group, force_realm_user, force_user
 
@@ -2521,6 +2526,605 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(events, [])
         user.refresh_from_db()
         self.assertNotEqual(user.email, other_user.email)
+
+    # request events
+
+    @staticmethod
+    def _posted_request_events(post_event):
+        return [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], SCIMRequestEvent)]
+
+    def _request_events(self, method, *args, **kwargs):
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+            response = getattr(self, method)(*args, **kwargs)
+        return response, self._posted_request_events(post_event)
+
+    def _realm_payload(self):
+        return {"pk": str(self.realm.pk), "name": self.realm.name}
+
+    def _assert_request_event(self, events, method, url, payload, objects=None, user=None):
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event.payload, payload)
+        metadata = event.metadata.serialize()
+        self.assertEqual(metadata["type"], "zentral_scim_request")
+        self.assertEqual(metadata["namespace"], "zentral")
+        self.assertEqual(metadata["tags"], ["scim", "zentral"])
+        self.assertEqual(metadata.get("objects"), objects)
+        self.assertEqual(metadata["request"]["method"], method)
+        self.assertEqual(metadata["request"]["path"], url)
+        self.assertEqual(metadata["request"]["user"]["id"], (user or self.service_account).pk)
+        self.assertTrue(metadata["request"]["user"]["session"]["token_authenticated"])
+        return event
+
+    def test_request_event_type(self):
+        self.assertIs(event_cls_from_type("zentral_scim_request"), SCIMRequestEvent)
+        self.assertIs(apps.get_app_config("realms").events_module.SCIMRequestEvent, SCIMRequestEvent)
+
+    def test_list_users_filter_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        filter_exp = f'userName eq "{realm_user.username}"'
+        response, events = self._request_events("get", url, {"filter": filter_exp})
+        self.assertEqual(response.status_code, 200)
+        self._assert_request_event(
+            events, "GET", f"{url}?{urlencode({'filter': filter_exp})}",
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "list",
+             "list": {"filter": filter_exp, "start_index": 1, "count": 100, "total_results": 1, "items_per_page": 1},
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_list_users_pages_request_event(self):
+        for _ in range(3):
+            force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        response, events = self._request_events("get", url, {"startIndex": 3, "count": 2})
+        self.assertEqual(response.status_code, 200)
+        self._assert_request_event(
+            events, "GET", f"{url}?startIndex=3&count=2",
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "list",
+             "list": {"start_index": 3, "count": 2, "total_results": 3, "items_per_page": 1},
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_list_users_invalid_filter_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        filter_exp = 'name.familyName co "yolo"'
+        response, events = self._request_events("get", url, {"filter": filter_exp})
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "GET", f"{url}?{urlencode({'filter': filter_exp})}",
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "list",
+             "list": {"filter": filter_exp, "start_index": 1, "count": 100},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidFilter", "detail": "This filter is not supported."}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_list_groups_request_event(self):
+        force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_groups", args=(self.realm.pk,))
+        response, events = self._request_events("get", url)
+        self.assertEqual(response.status_code, 200)
+        self._assert_request_event(
+            events, "GET", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "list",
+             "list": {"start_index": 1, "count": 100, "total_results": 1, "items_per_page": 1},
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_discovery_request_events(self):
+        self.set_provision_realm()
+        for url_name, args, resource_type, operation, status_code, error in (
+            ("scim_resource_types", (), "ResourceType", "list", 200, None),
+            ("scim_resource_type", ("User",), "ResourceType", "get", 200, None),
+            ("scim_resource_type", ("Yolo",), "ResourceType", "get", 404, {"detail": "Unknown resource type."}),
+            ("scim_schemas", (), "Schema", "list", 200, None),
+            ("scim_sp_config", (), "ServiceProviderConfig", "get", 200, None),
+        ):
+            with self.subTest(url_name=url_name, args=args):
+                url = reverse(f"realms_public:{url_name}", args=(self.realm.pk,) + args)
+                response, events = self._request_events("get", url)
+                self.assertEqual(response.status_code, status_code)
+                payload = {"realm": self._realm_payload(),
+                           "resource_type": resource_type,
+                           "operation": operation,
+                           "status": "success" if error is None else "failure",
+                           "status_code": status_code}
+                if error:
+                    payload["error"] = error
+                self._assert_request_event(events, "GET", url, payload, {"realms_realm": [str(self.realm.pk)]})
+
+    def test_get_user_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        response, events = self._request_events("get", url)
+        self.assertEqual(response.status_code, 200)
+        self._assert_request_event(
+            events, "GET", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "get",
+             "resource": {"pk": str(realm_user.pk)},
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    def test_create_user_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        data = self._user_data()
+        data["password"] = get_random_string(12)
+        response, events = self._request_events("post", url, data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        event = self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "resource": {"pk": str(realm_user.pk)},
+             "input": {"userName": data["userName"], "externalId": data["externalId"]},
+             "status": "success",
+             "status_code": 201},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+        self.assertNotIn(data["password"], json.dumps(event.serialize()))
+
+    def test_create_group_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_groups", args=(self.realm.pk,))
+        data = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+                "displayName": get_random_string(12),
+                "externalId": get_random_string(12)}
+        response, events = self._request_events("post", url, data)
+        self.assertEqual(response.status_code, 201)
+        group_pk = response.json()["id"]
+        self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "create",
+             "resource": {"pk": group_pk},
+             "input": {"displayName": data["displayName"], "externalId": data["externalId"]},
+             "status": "success",
+             "status_code": 201},
+            {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [group_pk]},
+        )
+
+    def test_update_user_put_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        data = self._user_data(username=realm_user.username)
+        response, events = self._request_events("put", url, data)
+        self.assertEqual(response.status_code, 200)
+        self._assert_request_event(
+            events, "PUT", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "replace",
+             "resource": {"pk": str(realm_user.pk)},
+             "input": {"userName": realm_user.username, "externalId": data["externalId"]},
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    def test_update_user_patch_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        display_name = get_random_string(12)
+        response, events = self._request_events(
+            "patch", url,
+            {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             # RFC 7644: the attribute names are case insensitive
+             "operations": [{"op": "Replace", "path": "displayName", "value": display_name},
+                            {"op": "replace", "value": {"active": False}}]}
+        )
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.full_name, display_name)
+        event = self._assert_request_event(
+            events, "PATCH", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "patch",
+             "resource": {"pk": str(realm_user.pk)},
+             "patch_operations": [{"op": "Replace", "path": "displayName"}, {"op": "replace"}],
+             "status": "success",
+             "status_code": 200},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+        self.assertNotIn(display_name, json.dumps(event.serialize()))
+
+    def test_update_user_patch_invalid_operations_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        response, events = self._request_events(
+            "patch", url,
+            self._patch_op({"op": "replace", "path": {"displayName": "yolo"}, "value": "fomo"}, "yolo")
+        )
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "PATCH", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "patch",
+             "resource": {"pk": str(realm_user.pk)},
+             "patch_operations": [{"op": "replace"}],
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidPath", "detail": "Invalid path."}},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    def test_update_user_patch_operations_not_a_list_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        response, events = self._request_events(
+            "patch", url, {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": 1}
+        )
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "PATCH", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "patch",
+             "resource": {"pk": str(realm_user.pk)},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidSyntax", "detail": "Missing operations."}},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    def test_update_user_put_patch_body_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        with self.assertLogs("zentral.realms", "ERROR"):
+            response, events = self._request_events(
+                "put", url, self._patch_op({"op": "Replace", "path": "displayName", "value": "yolo"})
+            )
+        self.assertEqual(response.status_code, 400)
+        # no patch_operations
+        self._assert_request_event(
+            events, "PUT", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "replace",
+             "resource": {"pk": str(realm_user.pk)},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidSyntax",
+                       "detail": "Invalid input.",
+                       "errors": {"schemas": ["Unsupported schemas"],
+                                  "userName": ["This field is required."],
+                                  "active": ["This field is required."]}}},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_update_group_patch_request_event(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        response, events = self._request_events(
+            "patch", url, self._patch_op({"op": "Add", "path": "members", "value": [{"value": str(realm_user.pk)}]})
+        )
+        self.assertEqual(response.status_code, 204)
+        self._assert_request_event(
+            events, "PATCH", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "patch",
+             "resource": {"pk": str(group.pk)},
+             "patch_operations": [{"op": "Add", "path": "members"}],
+             "status": "success",
+             "status_code": 204},
+            {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
+        )
+
+    def test_delete_user_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        response, events = self._request_events("delete", url)
+        self.assertEqual(response.status_code, 204)
+        self._assert_request_event(
+            events, "DELETE", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "delete",
+             "resource": {"pk": str(realm_user.pk)},
+             "status": "success",
+             "status_code": 204},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    @patch("zentral.contrib.mdm.inventory.update_realm_tags")
+    def test_delete_group_request_event(self, update_realm_tags):
+        group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        response, events = self._request_events("delete", url)
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(RealmGroup.objects.filter(pk=group.pk).exists())
+        self._assert_request_event(
+            events, "DELETE", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "delete",
+             "resource": {"pk": str(group.pk)},
+             "status": "success",
+             "status_code": 204},
+            {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
+        )
+
+    def test_create_user_invalid_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        username = get_random_string(12)
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response, events = self._request_events("post", url, {"userName": username, "externalId": 1})
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "input": {"userName": username},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidSyntax",
+                       "detail": "Invalid input.",
+                       "errors": {"schemas": ["This field is required."],
+                                  "active": ["This field is required."]}}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_update_group_put_invalid_request_event(self):
+        group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        with self.assertLogs("zentral.realms.scim_views", "ERROR"):
+            response, events = self._request_events("put", url, [{"displayName": get_random_string(12)}])
+        self.assertEqual(response.status_code, 400)
+        self._assert_request_event(
+            events, "PUT", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "replace",
+             "resource": {"pk": str(group.pk)},
+             "status": "failure",
+             "status_code": 400,
+             "error": {"scim_type": "invalidSyntax",
+                       "detail": "Invalid input.",
+                       "errors": {"non_field_errors": ["Invalid data. Expected a dictionary, but got list."]}}},
+            {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
+        )
+
+    def test_create_user_conflict_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        data = self._user_data(username=realm_user.username)
+        response, events = self._request_events("post", url, data)
+        self.assertEqual(response.status_code, 409)
+        self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "input": {"userName": realm_user.username, "externalId": data["externalId"]},
+             "status": "failure",
+             "status_code": 409,
+             "error": {"scim_type": "uniqueness", "detail": "A user with this userName already exists."}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_unknown_user_request_event(self):
+        self.set_provision_realm()
+        realm_user_pk = str(uuid.uuid4())
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user_pk))
+        response, events = self._request_events("get", url)
+        self.assertEqual(response.status_code, 404)
+        self._assert_request_event(
+            events, "GET", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "get",
+             "resource": {"pk": realm_user_pk},
+             "status": "failure",
+             "status_code": 404,
+             "error": {"detail": "User not found."}},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [realm_user_pk]},
+        )
+
+    def test_unknown_realm_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_groups", args=(uuid.uuid4(),))
+        response, events = self._request_events("get", url)
+        self.assertEqual(response.status_code, 404)
+        self._assert_request_event(
+            events, "GET", url,
+            {"resource_type": "Group",
+             "operation": "list",
+             "list": {"start_index": 1, "count": 100},
+             "status": "failure",
+             "status_code": 404,
+             "error": {"detail": "Unknown Realm."}},
+        )
+
+    def test_not_a_service_account_request_event(self):
+        user = force_user()
+        _, api_token = APIToken.objects.create_for_user(user=user)
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        data = self._user_data()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.assertLogs("zentral.realms.scim_views", "WARNING") as cm:
+            response = self.client.post(url, json.dumps(data), content_type="application/scim+json",
+                                        HTTP_AUTHORIZATION=f"Bearer {api_token}")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            cm.output,
+            [f"WARNING:zentral.realms.scim_views:Permission denied: SCIM caller {user.pk} is not a service account"]
+        )
+        # the realm is not read before the refusal
+        self._assert_request_event(
+            self._posted_request_events(post_event), "POST", url,
+            {"resource_type": "User",
+             "operation": "create",
+             "input": {"userName": data["userName"], "externalId": data["externalId"]},
+             "status": "failure",
+             "status_code": 403,
+             "error": {"detail": "You do not have permission to perform this action."}},
+            user=user,
+        )
+
+    def test_policy_refused_request_event(self):
+        group = force_realm_group(realm=self.realm)
+        url = reverse("realms_public:scim_group", args=(self.realm.pk, group.pk))
+        data = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": get_random_string(12)}
+        with self.assertLogs("zentral.pbac.utils", "WARNING"):
+            response, events = self._request_events("put", url, data)
+        self.assertEqual(response.status_code, 403)
+        self._assert_request_event(
+            events, "PUT", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "Group",
+             "operation": "replace",
+             "resource": {"pk": str(group.pk)},
+             "input": {"displayName": data["displayName"]},
+             "status": "failure",
+             "status_code": 403,
+             "error": {"detail": "You do not have permission to perform this action."}},
+            {"realms_realm": [str(self.realm.pk)], "realms_realm_group": [str(group.pk)]},
+        )
+
+    def test_policy_refused_unparsed_body_request_event(self):
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        for content_type, body in (("application/scim+json", "{"),
+                                   ("text/plain", "yolo")):
+            with self.subTest(content_type=content_type), self.assertLogs("zentral.pbac.utils", "WARNING"), \
+                 patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+                response = self.client.post(url, body, content_type=content_type,
+                                            HTTP_AUTHORIZATION=f"Bearer {self.api_token}")
+                self.assertEqual(response.status_code, 403)
+                events = self._posted_request_events(post_event)
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0].payload["status_code"], 403)
+                self.assertNotIn("input", events[0].payload)
+
+    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=10)
+    def test_policy_refused_body_too_large_request_event(self):
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        with self.assertLogs("zentral.pbac.utils", "WARNING"):
+            response, events = self._request_events("post", url, self._user_data())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["status_code"], 403)
+        self.assertNotIn("input", events[0].payload)
+
+    def test_unsupported_media_type_request_event(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        response, events = self._request_events("put", url, self._user_data(), content_type="text/plain")
+        self.assertEqual(response.status_code, 415)
+        self._assert_request_event(
+            events, "PUT", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "replace",
+             "resource": {"pk": str(realm_user.pk)},
+             "status": "failure",
+             "status_code": 415,
+             "error": {"detail": 'Unsupported media type "text/plain" in request.'}},
+            {"realms_realm": [str(self.realm.pk)], "realm_user": [str(realm_user.pk)]},
+        )
+
+    def test_method_not_allowed_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        response, events = self._request_events("delete", url)
+        self.assertEqual(response.status_code, 405)
+        self._assert_request_event(
+            events, "DELETE", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "status": "failure",
+             "status_code": 405,
+             "error": {"detail": 'Method "DELETE" not allowed.'}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    def test_unauthorized_no_request_event(self):
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        for headers in ({}, {"HTTP_AUTHORIZATION": "Bearer yolo"}):
+            with self.subTest(headers=headers), \
+                 patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event:
+                response = self.client.post(url, json.dumps(self._user_data()), content_type="application/scim+json",
+                                            **headers)
+                self.assertEqual(response.status_code, 401)
+                post_event.assert_not_called()
+
+    def test_authentication_error_no_request_event(self):
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             patch("accounts.models.APITokenManager.get_active_with_key",
+                   side_effect=ValueError("yolo")) as get_active_with_key, \
+             self.assertLogs("django.request", "ERROR"), \
+             self.assertRaisesMessage(ValueError, "yolo"):
+            self.get(url)
+        # the event does not run the authentication again
+        get_active_with_key.assert_called_once()
+        post_event.assert_not_called()
+
+    def test_server_error_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        data = self._user_data()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             patch.object(SCIMUser, "save", side_effect=ValueError("yolo")), \
+             self.assertLogs("django.request", "ERROR"), \
+             self.assertRaisesMessage(ValueError, "yolo"):
+            self.post(url, data)
+        self._assert_request_event(
+            self._posted_request_events(post_event), "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "input": {"userName": data["userName"], "externalId": data["externalId"]},
+             "status": "failure",
+             "status_code": 500},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
 
     # provisionRealm
 
