@@ -23,6 +23,10 @@ from .scim import (CORE_GROUP_SCHEMA, CORE_USER_SCHEMA, ERROR_SCHEMA, LIST_RESPO
 logger = logging.getLogger("zentral.realms.scim_views")
 
 
+EQ_FILTER_RE = re.compile(r'^(?P<attr>[A-Za-z][\w$-]*)\s+eq\s+(?P<value>"(?:[^"\\]|\\.)*")$', re.IGNORECASE)
+FILTER_ESCAPE_RE = re.compile(r'\\(["\\])')
+
+
 class SCIMAuthentication(APITokenAuthentication):
     keyword = "Bearer"
 
@@ -107,6 +111,9 @@ class SCIMView(APIView):
     def get_location(self, url_name, *args):
         return f"{api_base_url()}{self.get_path(url_name, *args)}"
 
+    def get_excluded_attributes(self):
+        return {attr.strip().lower() for attr in self.request.GET.get("excludedAttributes", "").split(",")}
+
     @staticmethod
     def build_response(data, status):
         return Response(data, status=status, content_type="application/scim+json")
@@ -144,6 +151,9 @@ class MultipleResourcesSCIMView(SCIMView):
     DEFAULT_COUNT = 100
     serializer = None
 
+    # lowercase SCIM attribute → model field
+    filter_fields = {}
+
     def get_pagination_params(self):
         try:
             start_index = max(1, int(self.request.GET["startIndex"]))
@@ -156,7 +166,13 @@ class MultipleResourcesSCIMView(SCIMView):
         return start_index, count
 
     def filter_queryset(self, queryset, filter_exp):
-        # by default, reject all filters
+        match = EQ_FILTER_RE.match(filter_exp)
+        if match:
+            field = self.filter_fields.get(match.group("attr").lower())
+            if field:
+                # only \" and \\ are unescaped: some clients send CORP\tom without escaping its backslash
+                value = FILTER_ESCAPE_RE.sub(r"\1", match.group("value")[1:-1])
+                return queryset.filter(**{field: value})
         raise SCIMException(detail="This filter is not supported.", scim_type="invalidFilter")
 
     def get_resources(self):
@@ -259,7 +275,7 @@ class ServiceProviderConfigView(SCIMView):
                 "maxPayloadSize": 0,
             },
             "filter": {
-                "supported": False,
+                "supported": True,
                 "maxResults": MultipleResourcesSCIMView.MAX_COUNT,
             },
             "changePassword": {
@@ -340,13 +356,8 @@ class UserMixin:
 
 
 class UsersView(UserMixin, MultipleResourcesSCIMView):
-    def filter_queryset(self, queryset, filter_exp):
-        # TODO: support more expressions
-        match = re.match(r'^userName\s+eq\s+"([^"]+)"$', filter_exp)
-        if match:
-            username = match.group(1)
-            return queryset.filter(username=username)
-        raise SCIMException(detail="This filter is not supported.", scim_type="invalidFilter")
+    filter_fields = {"username": "username",
+                     "externalid": "scim_external_id"}
 
 
 class UserView(UserMixin, SingleResourceSCIMView):
@@ -362,7 +373,7 @@ class GroupMixin:
     model_class = RealmGroup
     serializer = SCIMGroup
 
-    def serialize_resource(self, resource, include_members=False):
+    def serialize_resource(self, resource):
         data = {
             "schemas": [CORE_GROUP_SCHEMA],
             "id": resource.pk,
@@ -376,6 +387,9 @@ class GroupMixin:
                 "location": self.get_location("scim_group", resource.pk),
             }
         }
+        if "members" in self.get_excluded_attributes():
+            del data["members"]
+            return data
         for group in resource.realmgroup_set.all():
             data["members"].append({
                 "value": str(group.pk),
@@ -392,13 +406,8 @@ class GroupMixin:
 
 
 class GroupsView(GroupMixin, MultipleResourcesSCIMView):
-    def filter_queryset(self, queryset, filter_exp):
-        # TODO: support more expressions
-        match = re.match(r'^displayName\s+eq\s+"([^"]+)"$', filter_exp)
-        if match:
-            display_name = match.group(1)
-            return queryset.filter(display_name=display_name)
-        raise SCIMException(detail="This filter is not supported.", scim_type="invalidFilter")
+    filter_fields = {"displayname": "display_name",
+                     "externalid": "scim_external_id"}
 
 
 class GroupView(GroupMixin, SingleResourceSCIMView):

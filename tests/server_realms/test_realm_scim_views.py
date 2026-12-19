@@ -337,7 +337,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
              'bulk': {'maxOperations': 0, 'maxPayloadSize': 0, 'supported': False},
              'changePassword': {'supported': False},
              'etag': {'supported': False},
-             'filter': {'maxResults': 500, 'supported': False},
+             'filter': {'maxResults': 500, 'supported': True},
              'meta': {'location': f'https://zentral/public/realms/{self.realm.pk}/scim/v2/ServiceProviderConfig',
                       'resourceType': 'ServiceProviderConfig'},
              'patch': {'supported': True},
@@ -2632,3 +2632,107 @@ class RealmViewsTestCase(TestCase, LoginCase):
             self.assertEqual(response.status_code, 200)
             realm_user.refresh_from_db()
             self.assertEqual(realm_user.full_name, full_name)
+
+    # filters
+
+    def test_users_external_id_filter(self):
+        force_realm_user(realm=self.realm)
+        _, user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": f'externalid EQ "{user.scim_external_id}"'})
+        self.assertEqual(response.status_code, 200)
+        response_json = response.json()
+        self.assertEqual(response_json["totalResults"], 1)
+        self.assertEqual(response_json["Resources"][0]["id"], str(user.pk))
+
+    def test_users_filter_escaped_quote(self):
+        _, user = force_realm_user(realm=self.realm)
+        user.username = 'un"deux'
+        user.save()
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": 'userName eq "un\\"deux"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.json()["Resources"]], [str(user.pk)])
+
+    def test_users_filter_unescaped_backslash(self):
+        _, user = force_realm_user(realm=self.realm)
+        user.username = "CORP\\tom"
+        user.save()
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": 'userName eq "CORP\\tom"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.json()["Resources"]], [str(user.pk)])
+
+    def test_users_filter_escaped_backslash(self):
+        _, user = force_realm_user(realm=self.realm)
+        user.scim_external_id = "CORP\\tom"
+        user.save()
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": 'externalId eq "CORP\\\\tom"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.json()["Resources"]], [str(user.pk)])
+
+    def test_users_filter_unknown_attribute(self):
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": 'displayName eq "yolo"'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["scimType"], "invalidFilter")
+
+    def test_users_entra_test_connection(self):
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                            {"filter": f'userName eq "{uuid.uuid4()}"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {'Resources': [],
+             'itemsPerPage': 0,
+             'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
+             'startIndex': 1,
+             'totalResults': 0}
+        )
+
+    def test_groups_external_id_filter(self):
+        force_realm_group(realm=self.realm)
+        group = force_realm_group(realm=self.realm)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_groups", args=(self.realm.pk,)),
+                            {"filter": f'externalId eq "{group.scim_external_id}"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.json()["Resources"]], [str(group.pk)])
+
+    # excluded attributes
+
+    def test_groups_excluded_members(self):
+        group = force_realm_group(realm=self.realm)
+        force_realm_user(realm=self.realm, group=group)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_groups", args=(self.realm.pk,)),
+                            {"excludedAttributes": "members",
+                             "filter": f'displayName eq "{group.display_name}"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["Resources"],
+            [{'displayName': group.display_name,
+              'externalId': group.scim_external_id,
+              'id': str(group.pk),
+              'meta': {'created': self.serialize_datetime(group.created_at),
+                       'last_modified': self.serialize_datetime(group.updated_at),
+                       'location': f'https://zentral/public/realms/{self.realm.pk}/scim/v2/Groups/{group.pk}',
+                       'resourceType': 'Group'},
+              'schemas': ['urn:ietf:params:scim:schemas:core:2.0:Group']}]
+        )
+
+    def test_group_get_excluded_members(self):
+        group = force_realm_group(realm=self.realm)
+        force_realm_user(realm=self.realm, group=group)
+        self.set_provision_realm()
+        response = self.get(reverse("realms_public:scim_group", args=(self.realm.pk, group.pk)),
+                            {"excludedAttributes": "displayName, Members"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("members", response.json())
