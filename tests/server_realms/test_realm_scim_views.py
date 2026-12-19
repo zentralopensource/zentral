@@ -2495,3 +2495,41 @@ class RealmViewsTestCase(TestCase, LoginCase):
         response_json = response.json()
         self.assertEqual(response_json["startIndex"], 1)
         self.assertEqual(response_json["itemsPerPage"], 1)
+
+    # Entra ID
+
+    def _entra_user(self, username=None, email=None):
+        username = username or get_random_string(12)
+        return {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User",
+                        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"],
+            "externalId": get_random_string(12),
+            "userName": username,
+            "active": True,
+            "addresses": None,
+            "displayName": "Joy Young",
+            "emails": [{"type": "work", "value": email or f"{username}@zentral.com", "primary": True}],
+            "meta": {"resourceType": "User"},
+            "name": {"familyName": "Young", "givenName": "Joy"},
+            "phoneNumbers": None,
+            "preferredLanguage": None,
+            "title": None,
+            "department": None,
+            "manager": None,
+            "roles": [],
+        }
+
+    # enterprise manager
+
+    def test_create_user_entra_manager_forms(self):
+        self.set_provision_realm()
+        for manager in ("26118915-6090-4610-87e4-49d8ca9f808d",
+                        [{"$ref": None, "value": "26118915-6090-4610-87e4-49d8ca9f808d"}],
+                        {"value": "26118915-6090-4610-87e4-49d8ca9f808d"}):
+            data = self._entra_user()
+            data["urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"] = {
+                "department": "IT",
+                "manager": manager,
+            }
+            response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+            self.assertEqual(response.status_code, 201)

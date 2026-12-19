@@ -189,25 +189,14 @@ class SCIMEmail(serializers.Serializer):
     value = serializers.CharField(max_length=254)
 
 
-class SCIMEntepriseUserManager(serializers.Serializer):
-    value = serializers.CharField(required=False)
-    ref = serializers.CharField(required=False)
-    displayName = serializers.CharField(required=False)
-
-    def to_internal_value(self, data):
-        ref = data.pop("$ref", None)
-        if ref:
-            data["ref"] = ref
-        return super().to_internal_value(data)
-
-
 class SCIMEnterpriseUser(serializers.Serializer):
     employeeNumber = serializers.CharField(required=False)
     costCenter = serializers.CharField(required=False)
     organization = serializers.CharField(required=False)
     division = serializers.CharField(required=False)
     department = serializers.CharField(required=False)
-    manager = SCIMEntepriseUserManager(required=False)
+    # not stored. RFC 7643 defines an object, but Entra ID sends the id as a string, and its docs show a list
+    manager = serializers.JSONField(required=False)
 
 
 class SCIMUser(serializers.Serializer):
