@@ -57,3 +57,7 @@ When Entra ID deletes a user, Zentral marks the Realm User as deleted, with the 
 ## Audit events
 
 Each request of Entra ID that changes a Realm User or a Realm Group emits `zentral_audit` events, with the rules of [SCIM audit events](sso.md#scim-audit-events). Entra ID sends a `PATCH` for each member of a Realm Group, and sends the same members again. Such a `PATCH` emits the events of the members that it adds or removes, and no event of the Realm Group. A `PATCH` that changes nothing emits no event.
+
+## Request events
+
+Each request of Entra ID also emits a `zentral_scim_request` event, with the rules of [SCIM request events](sso.md#scim-request-events). The event shows the operations of a `PATCH` without their values, the status of the response and the error. Compare these events with the provisioning logs of your Entra tenant: the logs show what Entra ID sent, and the events show what Zentral answered.
