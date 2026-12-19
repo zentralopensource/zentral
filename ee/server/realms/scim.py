@@ -317,6 +317,7 @@ class SCIMUser(serializers.Serializer):
             scim_active=self.validated_data["active"],
             scim_updated_at=timezone.now(),
             username=self.validated_data["userName"],
+            full_name=self.get_full_name(),
         )
         name = self.validated_data.get("name")
         if name:
@@ -326,9 +327,6 @@ class SCIMUser(serializers.Serializer):
             last_name = name.get("familyName")
             if last_name:
                 self.resource.last_name = last_name
-            formatted = name.get("formatted")
-            if formatted:
-                self.resource.full_name = formatted
         primary_email = ""
         emails = self.validated_data.get("emails") or []
         for email in emails:
@@ -354,6 +352,12 @@ class SCIMUser(serializers.Serializer):
             self.update_user(user)
         return self.resource
 
+    def get_full_name(self):
+        # RFC 7643: displayName is the label used to display the user. Entra ID derives name.formatted
+        # from the given name and the surname by default, and Okta does not send it.
+        name = self.validated_data.get("name") or {}
+        return self.validated_data.get("displayName") or name.get("formatted") or ""
+
     def update(self):
         # get the account user to update before updating the realm user
         user = self.resource.get_user_for_update()
@@ -369,12 +373,11 @@ class SCIMUser(serializers.Serializer):
         self.resource.scim_updated_at = timezone.now()
 
         # name
-        self.resource.full_name = self.validated_data.get("displayName") or ""
+        self.resource.full_name = self.get_full_name()
         name = self.validated_data.get("name")
         if name:
             self.resource.first_name = name.get("givenName") or ""
             self.resource.last_name = name.get("familyName") or ""
-            self.resource.full_name = name.get("formatted") or self.resource.full_name
 
         # emails
         primary_email = ""

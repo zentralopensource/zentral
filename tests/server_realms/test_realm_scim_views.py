@@ -677,6 +677,7 @@ class RealmViewsTestCase(TestCase, LoginCase):
              'userName': user.username}
         )
         self.assertEqual(user.email, email.email)
+        self.assertEqual(user.full_name, f"{first_name} {last_name}")
         self.assertTrue(before < user.scim_updated_at <= user.updated_at)
 
     def test_create_user_no_display_name(self):
@@ -2594,3 +2595,40 @@ class RealmViewsTestCase(TestCase, LoginCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["scimType"], "invalidSyntax")
+
+    # full name
+
+    def test_create_user_display_name_before_formatted_name(self):
+        data = self._entra_user()
+        data["name"]["formatted"] = "Joy B. Young"
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(realm=self.realm, username=data["userName"])
+        self.assertEqual(realm_user.full_name, "Joy Young")
+
+    def test_create_user_formatted_name(self):
+        data = self._entra_user()
+        data.pop("displayName")
+        data["name"]["formatted"] = "Joy B. Young"
+        self.set_provision_realm()
+        response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(realm=self.realm, username=data["userName"])
+        self.assertEqual(realm_user.full_name, "Joy B. Young")
+
+    def test_update_user_display_name_before_formatted_name(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk))
+        for display_name, formatted, full_name in (("Joy Young", "Joy B. Young", "Joy Young"),
+                                                   (None, "Joy B. Young", "Joy B. Young"),
+                                                   (None, None, "")):
+            data = self._entra_user(username=realm_user.username)
+            data["displayName"] = display_name
+            if formatted:
+                data["name"]["formatted"] = formatted
+            response = self.put(url, data)
+            self.assertEqual(response.status_code, 200)
+            realm_user.refresh_from_db()
+            self.assertEqual(realm_user.full_name, full_name)
