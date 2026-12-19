@@ -3141,6 +3141,56 @@ class RealmViewsTestCase(TestCase, LoginCase):
             {"realms_realm": [str(self.realm.pk)]},
         )
 
+    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=10)
+    def test_body_too_large_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        with self.assertLogs("zentral.realms.scim_views", "WARNING") as cm:
+            response, events = self._request_events("post", url, self._user_data())
+        self.assertEqual(
+            cm.output,
+            ["WARNING:zentral.realms.scim_views:Invalid SCIM request: RequestDataTooBig: "
+             "Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."]
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(
+            response.json(),
+            {"detail": "Request body too large.",
+             "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+             "status": 413}
+        )
+        self._assert_request_event(
+            events, "POST", url,
+            {"realm": self._realm_payload(),
+             "resource_type": "User",
+             "operation": "create",
+             "status": "failure",
+             "status_code": 413,
+             "error": {"detail": "Request body too large."}},
+            {"realms_realm": [str(self.realm.pk)]},
+        )
+
+    @override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS=2)
+    def test_too_many_query_parameters_no_request_event(self):
+        self.set_provision_realm()
+        url = reverse("realms_public:scim_users", args=(self.realm.pk,))
+        with self.assertLogs("zentral.realms.scim_views", "WARNING") as cm:
+            response, events = self._request_events("get", url, {"startIndex": 1, "count": 2, "yolo": "fomo"})
+        self.assertEqual(
+            cm.output,
+            ["WARNING:zentral.realms.scim_views:Invalid SCIM request: TooManyFieldsSent: "
+             "The number of GET/POST parameters exceeded settings.DATA_UPLOAD_MAX_NUMBER_FIELDS."]
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(),
+            {"detail": "Invalid request.",
+             "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+             "status": 400}
+        )
+        # DRF reads the query string to select the renderer, before the authentication
+        self.assertEqual(events, [])
+
     # provisionRealm
 
     def test_user_with_provision_realm_refused(self):

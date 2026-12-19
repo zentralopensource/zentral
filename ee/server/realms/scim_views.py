@@ -1,9 +1,12 @@
 import datetime
 import logging
 import re
+from django.core.exceptions import BadRequest, RequestDataTooBig, SuspiciousOperation
 from django.http import HttpResponse
+from django.http.multipartparser import MultiPartParserError
 from django.urls import reverse
-from rest_framework.exceptions import NotFound
+from rest_framework import status
+from rest_framework.exceptions import APIException, NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
@@ -67,7 +70,24 @@ class SCIMPermissions(BasePermission):
         return True
 
 
+class SCIMBadRequest(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "Invalid request."
+
+
+class SCIMRequestTooLarge(APIException):
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    default_detail = "Request body too large."
+
+
 def scim_exception_handler(exc, context):
+    if isinstance(exc, (BadRequest, MultiPartParserError, SuspiciousOperation)):
+        # Django would answer these with its own 400 page, without finalize_response.
+        # Answered here, every exception left for Django is a 500.
+        # The detail is fixed: a SuspiciousOperation message can contain the request
+        logger.warning("Invalid SCIM request: %s: %s", exc.__class__.__name__, exc,
+                       extra={"request": context.get("request")})
+        exc = SCIMRequestTooLarge() if isinstance(exc, RequestDataTooBig) else SCIMBadRequest()
     response = exception_handler(exc, context)
     if response is not None:
         response.data.update({
@@ -99,7 +119,8 @@ class SCIMView(APIView):
         try:
             return super().handle_exception(exc)
         except Exception:
-            # Django answers with a 500, without finalize_response
+            # DRF and scim_exception_handler answer the others: Django answers this one with a 500,
+            # without finalize_response
             self.post_request_event(500)
             raise
 

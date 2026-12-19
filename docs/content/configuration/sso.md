@@ -125,7 +125,7 @@ Each SCIM write emits `zentral_audit` events. The request of each event shows th
 
 ### SCIM request events
 
-Each SCIM request with a valid token emits one `zentral_scim_request` event. This includes the reads, the writes, and the requests that fail: a refusal (`403`), an unknown realm or resource (`404`), an invalid request (`400`), a conflict (`409`) and an error in Zentral (`500`). Use these events to see what the IdP sent, and what Zentral answered.
+Each SCIM request with a valid token emits one `zentral_scim_request` event. This includes the reads, the writes, and the requests that fail: a refusal (`403`), an unknown realm or resource (`404`), an invalid request (`400`), a conflict (`409`), a body that is too large (`413`) and an error in Zentral (`500`). Use these events to see what the IdP sent, and what Zentral answered.
 
 Zentral emits the event at once, also when the changes of the request are rolled back. The `zentral_audit` events come after the commit only. The request of the event shows the service account of the IdP, the IP address, the user agent, the method and the path. The event links to the Realm, and to the Realm User or the Realm Group of the request, with the keys of their audit events.
 
@@ -144,7 +144,7 @@ The event does not contain the request body, because the IdP can send passwords.
 | `status_code` | The HTTP status of the response. |
 | `error` | For a failure: `scim_type` and `detail`, from the response, and `errors`, the errors of the attributes of an invalid request. A `500` has no `error`. |
 
-A request without a token, or with a token that is not valid, gets a `401` and emits no event, so that a scanner cannot fill the event stores.
+A request without a token, or with a token that is not valid, gets a `401` and emits no event, so that a scanner cannot fill the event stores. A request with more query parameters than `DATA_UPLOAD_MAX_NUMBER_FIELDS` gets a `400` before Zentral checks its token, and emits no event either.
 
 To get the SCIM errors, create a probe with the `zentral_scim_request` event type, and a payload filter on the `status` attribute, with the `=` operator and the `failure` value. To get the conflicts only, use the `status_code` attribute and the `409` value.
 
