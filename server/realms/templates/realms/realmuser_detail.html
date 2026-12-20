@@ -118,16 +118,51 @@
       </tr>
       {% endwith %}
       <tr>
-        <td>Zentral user{{ zentral_users|length|pluralize }} ({{ zentral_users|length }})</td>
+        <td>Zentral user</td>
         <td>
-          {% if zentral_users %}
+          {% if object.user %}
+          {% if perms.accounts.view_user %}
+          <a href="{{ object.user.get_absolute_url }}">{{ object.user }}</a>
+          {% else %}
+          {{ object.user }}
+          {% endif %}
+          {% else %}
+          -
+          {% endif %}
+        </td>
+      </tr>
+      {% if matching_users is not None %}
+      <tr>
+        <td>Matching Zentral user{{ matching_users|length|pluralize }} ({{ matching_users|length }})</td>
+        <td>
+          {% if matching_users %}
           <ul class="list-unstyled">
-            {% for zentral_user in zentral_users %}
+            {% for matching_user, linked_realm_users in matching_users %}
             <li>
               {% if perms.accounts.view_user %}
-              <a href="{{ zentral_user.get_absolute_url }}">{{ zentral_user }}</a>
+              <a href="{{ matching_user.get_absolute_url }}">{{ matching_user }}</a>
               {% else %}
-              {{ zentral_user }}
+              {{ matching_user }}
+              {% endif %}
+              {% if matching_user.is_superuser %}<span class="badge text-bg-secondary">superuser</span>{% endif %}
+              {% if not matching_user.is_active %}<span class="badge text-bg-secondary">inactive</span>{% endif %}
+              {% if can_link %}
+              <form method="POST" action="{% url 'realms:link_user' object.pk matching_user.pk %}" class="d-inline">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-link">Link to this account</button>
+              </form>
+              {% endif %}
+              {% if linked_realm_users %}
+              <ul>
+                {% for linked_realm_user in linked_realm_users %}
+                <li>
+                  linked to <a href="{{ linked_realm_user.get_absolute_url }}">{{ linked_realm_user }}</a>
+                  {% if linked_realm_user.deleted_at %}
+                  (deleted <span title="{{ linked_realm_user.deleted_at|date:'DATETIME_FORMAT' }}">{{ linked_realm_user.deleted_at|timesince }} ago</span>)
+                  {% endif %}
+                </li>
+                {% endfor %}
+              </ul>
               {% endif %}
             </li>
             {% endfor %}
@@ -137,6 +172,7 @@
           {% endif %}
         </td>
       </tr>
+      {% endif %}
     </tbody>
   </table>
   </div>
