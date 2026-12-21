@@ -1,0 +1,172 @@
+// ZQL, the Zentral query language.
+//
+// A query is a source, then stages separated by "|".
+// Load with parser="lalr" (the default lexer is the contextual lexer).
+// The contextual lexer emits a keyword only where the grammar accepts one,
+// so "by" in "stats count() by by" and in "where by == 1" is a field name.
+
+start: query
+
+query: source ("|" stage)*
+
+source: NAME
+
+?stage: where
+      | stats
+      | sort
+      | limit
+      | keep
+      | paths
+
+where: _WHERE expr
+
+stats: _STATS aggregation ("," aggregation)* group_by?
+// "where" after an aggregate narrows this aggregate only: "count() where a == 1 as n".
+aggregation: call condition? alias?
+condition: _WHERE expr
+
+paths: _PATHS group_by?
+
+group_by: _BY group_key ("," group_key)*
+group_key: expr alias?
+
+alias: _AS IDENTIFIER
+
+sort: _SORT sort_key ("," sort_key)*
+sort_key: expr sort_order?
+sort_order: ASC | DESC
+
+limit: _LIMIT INT
+
+keep: _KEEP key ("," key)*
+
+// Precedence, loosest first. "or", "and" and the datetime arithmetic are left-associative.
+// A comparison, a membership operator and the null test do not chain:
+// "a < b < c", "a in (1) in (true)" and "a is null is null" are syntax errors.
+
+?expr: or_expr
+
+?or_expr: and_expr
+        | or_expr _OR and_expr -> or_
+
+?and_expr: not_expr
+         | and_expr _AND not_expr -> and_
+
+?not_expr: null_test
+         | _NOT not_expr -> not_
+
+// As in SQL, the null test binds looser than a comparison: "a == b is null" is "(a == b) is null".
+?null_test: comparison
+          | comparison _IS _NULL -> is_null
+          | comparison _IS _NOT _NULL -> is_not_null
+
+?comparison: membership
+           | membership COMPARISON_OPERATOR membership -> compare
+
+?membership: arithmetic
+           | arithmetic _IN list -> in_
+           | arithmetic _CONTAINS arithmetic -> contains
+           | arithmetic _STARTSWITH arithmetic -> startswith
+           | arithmetic _ENDSWITH arithmetic -> endswith
+           | arithmetic _NOT _IN list -> not_in
+           | arithmetic _NOT _CONTAINS arithmetic -> not_contains
+           | arithmetic _NOT _STARTSWITH arithmetic -> not_startswith
+           | arithmetic _NOT _ENDSWITH arithmetic -> not_endswith
+
+?arithmetic: literal
+           | linked
+           | datetime
+
+// The only arithmetic: a datetime plus or minus a duration.
+// A literal is not a datetime, so "7d + 1d" and a string plus a duration are syntax errors.
+?datetime: call
+         | path
+         | "(" expr ")"
+         | datetime ARITHMETIC_OPERATOR DURATION -> datetime_arithmetic
+
+call: IDENTIFIER "(" (expr ("," expr)*)? ")"
+
+// An entity type appears in this production only.
+linked: _LINKED "(" (ENTITY_TYPE | STRING) ("," linked_value)+ ")"
+?linked_value: STRING | INT
+
+path: (IDENTIFIER | QUOTED_KEY) segment*
+segment: _DOT MEMBER_KEY -> member
+        | _LSQB INDEX _RSQB -> index
+        | _LSQB _RSQB -> flatten
+        | _LSQB _ELEMENT_WHERE expr _RSQB_AFTER_EXPR -> filter
+?key: NAME | QUOTED_KEY
+
+list: "(" list_item ("," list_item)* ")"
+?list_item: STRING | NUMBER | DURATION | boolean
+
+?literal: STRING | NUMBER | DURATION | boolean
+boolean: TRUE | FALSE
+
+COMPARISON_OPERATOR: "==" | "!=" | "<=" | ">=" | "<" | ">"
+ARITHMETIC_OPERATOR: "+" | "-"
+
+// A keyword stops at the end of the word: "wherea" is not "where a", and "limit10" is not "limit 10".
+// A terminal with a leading underscore is not in the parse tree.
+_WORD_END: /(?![A-Za-z0-9_])/
+_WHERE: "where" _WORD_END
+_STATS: "stats" _WORD_END
+_PATHS: "paths" _WORD_END
+_BY: "by" _WORD_END
+_AS: "as" _WORD_END
+_SORT: "sort" _WORD_END
+ASC: "asc" _WORD_END
+DESC: "desc" _WORD_END
+_LIMIT: "limit" _WORD_END
+_KEEP: "keep" _WORD_END
+_OR: "or" _WORD_END
+_AND: "and" _WORD_END
+_NOT: "not" _WORD_END
+_IN: "in" _WORD_END
+_CONTAINS: "contains" _WORD_END
+_STARTSWITH: "startswith" _WORD_END
+_ENDSWITH: "endswith" _WORD_END
+_IS: "is" _WORD_END
+_NULL: "null" _WORD_END
+_LINKED: "linked" _WORD_END
+TRUE: "true" _WORD_END
+FALSE: "false" _WORD_END
+
+// A path has no space: "a . b" and "tags [0]" are not "a.b" and "tags[0]".
+// Each part of a path looks behind and touches the part before it. No part looks ahead,
+// so the error for "machine." is the missing key at the end of the query, and not the dot.
+_DOT: /(?<=[A-Za-z0-9_`\]])\./
+_LSQB: /(?<=[A-Za-z0-9_`\]])\[/
+_RSQB: /(?<=[0-9\[])\]/
+// The elements of an array where a test holds: "tags[where name == "x" and id == 5]".
+// "where" touches the bracket. The test is an expression, and its names are the keys of an element.
+_ELEMENT_WHERE: /(?<=\[)where(?![A-Za-z0-9_])/
+_RSQB_AFTER_EXPR: "]"
+// After a dot, every word is a key as written: "true", "007", "2fa_enabled". Backticks for the rest.
+MEMBER_KEY: /(?<=\.)/ (/[A-Za-z0-9_]+/ | _BACKTICKS)
+INDEX: /(?<=\[)(0|[1-9][0-9]*)/
+
+NAME: /[A-Za-z_][A-Za-z0-9_]*/
+// A name at the start of an expression, and an alias, which a later stage reads as a path.
+// The keywords that can start an expression are not names there, so a key named "true" takes backticks
+// at the head of a path, and reads as a key after a dot.
+// "null" is not a name there either, so "x == null" is a syntax error and not a path that matches nothing.
+IDENTIFIER: /(?!(not|true|false|null|linked)(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/
+ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
+// A key that is not an identifier: a space, a hyphen, a backtick, no character at all.
+// The escapes are those of a string, and "\`". A control character is written with an escape.
+// Never a dot, which is always a separator: not as a character, and not as "\u002e".
+QUOTED_KEY: _BACKTICKS
+_BACKTICKS: /`([^`.\\\x00-\x1f]|\\([`"\\\/bfnrt]|u(?!002[eE])[0-9a-fA-F]{4}))*`/
+// No leading zero in a number, as in JSON: "007" is not 7.
+INT: /0|[1-9][0-9]*/
+NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/
+DURATION: /(0|[1-9][0-9]*)[smhdw](?![A-Za-z0-9_])/
+// The JSON escapes. A control character, a newline included, is written with an escape.
+STRING: /"([^"\\\x00-\x1f]|\\(["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"/
+
+COMMENT: /\/\/[^\n]*/
+// A no-break space is a space: a query pasted from a web page or a chat can have one, and it does not show.
+WS: /[ \t\f\r\n\u00a0]+/
+%ignore WS
+%ignore COMMENT
