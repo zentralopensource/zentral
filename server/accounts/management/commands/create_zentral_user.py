@@ -1,10 +1,13 @@
 import json
 import sys
+import warnings
+from datetime import UTC
 from dateutil import parser
-from dateutil.parser import ParserError
+from dateutil.parser import ParserError, UnknownTimezoneWarning
 from django.core.management.base import BaseCommand
 from django.core.validators import EmailValidator, ValidationError
 from django.db import transaction
+from django.utils import timezone
 from accounts.models import APIToken, Group, User
 from accounts.password_reset import handler as password_reset_handler
 from accounts.utils import delete_api_tokens
@@ -30,7 +33,7 @@ class Command(BaseCommand):
         parser.add_argument('--api-token-name', type=str,
                             help="Set an API token name")
         parser.add_argument('--api-token-expiry', type=str,
-                            help="Set an API token expiration date")
+                            help="Set an API token expiration date. A date without a time zone is in UTC")
         parser.add_argument('--json', action='store_true',
                             help="Set output mode to 'json'")
         parser.add_argument('--send-reset', action='store_true',
@@ -66,9 +69,16 @@ class Command(BaseCommand):
                 self.exit_with_error("A super user cannot have roles", 9)
         if self.api_token_expiry:
             try:
-                parser.parse(self.api_token_expiry)
-            except ParserError:
+                with warnings.catch_warnings():
+                    # dateutil drops a time zone name it does not know, and returns a naive datetime
+                    warnings.simplefilter("error", UnknownTimezoneWarning)
+                    expiry = parser.parse(self.api_token_expiry)
+            except (ParserError, UnknownTimezoneWarning):
                 self.exit_with_error("Parameter api_token_expiry must be a valid date format", 7)
+            if timezone.is_aware(expiry):
+                # USE_TZ is False: the datetimes are stored naive, in UTC
+                expiry = timezone.make_naive(expiry, UTC)
+            self.api_token_expiry = expiry
 
     def check_username(self, username):
         username = username.strip()
@@ -198,6 +208,8 @@ class Command(BaseCommand):
             if APIToken.objects.filter(user=self.user).exists():
                 self.print("Existing API token")
             else:
+                if self.api_token_expiry and self.api_token_expiry <= timezone.now():
+                    self.exit_with_error("Parameter api_token_expiry must be in the future", 10)
                 token, api_key = APIToken.objects.create_for_user(self.user,
                                                                   expiry=self.api_token_expiry,
                                                                   name=self.api_token_name)
@@ -242,7 +254,7 @@ class Command(BaseCommand):
             self.skip_if_existing = kwargs.get("skip_if_existing", False)
             self.with_api_token = kwargs.get("with_api_token", False)
             self.api_token_name = kwargs.get("api_token_name", '')
-            self.api_token_expiry = kwargs.get("api_token_expiry", '')
+            self.api_token_expiry = kwargs.get("api_token_expiry")
             self.send_reset = kwargs.get("send_reset", False)
             self.roles = kwargs.get("roles") or []
             self.context = {

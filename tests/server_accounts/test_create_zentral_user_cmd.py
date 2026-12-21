@@ -1,5 +1,5 @@
 import json
-from datetime import date, timedelta
+from datetime import datetime
 from io import StringIO
 from unittest.mock import patch
 
@@ -49,7 +49,7 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
             "pk": str(token.pk),
             "name": token.name,
             "user": user.serialize_for_event(),
-            "expiry": token.expiry,
+            "expiry": token.expiry.isoformat() if token.expiry else None,
             "created_at": token.created_at.isoformat(),
             "hashed_key": token.hashed_key
         }
@@ -401,19 +401,112 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
             expected_order=1
         )
 
-    def test_create_user_with_api_token_expiry_format(self):
-
-        with self.assertRaises(SystemExit) as cm:
-            result = self.call_command("yolo", "fomo_expiry@example.com",
-                                       "--with-api-token", "--api-token-expiry", "Morgen schon abgelaufen")
-
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_create_user_with_api_token_expiry_format(self, post_event):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(SystemExit) as cm:
+                self.call_command("yolo", "fomo@example.com",
+                                  "--with-api-token", "--api-token-expiry", "Morgen schon abgelaufen")
         self.assertEqual(cm.exception.code, 7)
+        self.assertFalse(User.objects.filter(username="yolo").exists())
+        self.assert_no_event_published(callbacks, post_event)
 
-        expiry_date = date.today() + timedelta(days=1)
-        result = self.call_command("yolo", "fomo_expiry@example.com",
-                                   "--with-api-token", "--api-token-expiry", expiry_date)
-        user = User.objects.get(email="fomo_expiry@example.com")
-        self.assertIn(str(user.email), result)
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_create_user_with_api_token_expiry_in_the_past(self, post_event):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(SystemExit) as cm:
+                self.call_command("yolo", "fomo@example.com",
+                                  "--with-api-token", "--api-token-expiry", "2020-01-01T00:00:00Z")
+        self.assertEqual(cm.exception.code, 10)
+        self.assertFalse(User.objects.filter(username="yolo").exists())
+        self.assert_no_event_published(callbacks, post_event)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_create_user_with_api_token_expiry_unknown_time_zone(self, post_event):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(SystemExit) as cm:
+                self.call_command("yolo", "fomo@example.com",
+                                  "--with-api-token", "--api-token-expiry", "2099-01-01 12:00 EST")
+        self.assertEqual(cm.exception.code, 7)
+        self.assertFalse(User.objects.filter(username="yolo").exists())
+        self.assert_no_event_published(callbacks, post_event)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_skip_existing_with_api_token_expiry_in_the_past(self, post_event):
+        self.call_command("yolo", "fomo@example.com", "--service-account")
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(SystemExit) as cm:
+                self.call_command("yolo", "fomo@example.com", "--service-account", "--skip-if-existing",
+                                  "--api-token-expiry", "2020-01-01")
+        self.assertEqual(cm.exception.code, 0)
+        self.assert_no_event_published(callbacks, post_event)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_existing_api_token_with_api_token_expiry_in_the_past(self, post_event):
+        self.call_command("yolo", "fomo@example.com", "--with-api-token")
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            result = self.call_command("yolo", "fomo@example.com", "--with-api-token",
+                                       "--api-token-expiry", "2020-01-01")
+        self.assertIn("Existing API token", result)
+        self.assertIsNone(User.objects.get(username="yolo").apitoken_set.get().expiry)
+        self.assert_no_event_published(callbacks, post_event)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_create_user_without_api_token_expiry_in_the_past(self, post_event):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            self.call_command("yolo", "fomo@example.com", "--api-token-expiry", "2020-01-01")
+        user = User.objects.get(username="yolo")
+        self.assertFalse(user.apitoken_set.exists())
+        self.assert_events_published(1, callbacks, post_event)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_create_user_with_api_token_naive_expiry(self, post_event):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            result = self.call_command("yolo", "fomo@example.com",
+                                       "--with-api-token", "--api-token-expiry", "2099-01-01 12:00")
+        self.assertIn("Created API token", result)
+        user = User.objects.get(email="fomo@example.com")
+        token = user.apitoken_set.get()
+        self.assertEqual(token.expiry, datetime(2099, 1, 1, 12, 0))
+        self.assert_events_published(2, callbacks, post_event)
+        self.assert_is_audit_event(
+            self._create_expected_api_token_created_event_serialization(user),
+            self._api_token_metadata_object(user),
+            post_event,
+            expected_order=1
+        )
+        self.assertEqual(post_event.call_args_list[1].args[0].payload["object"]["new_value"]["expiry"],
+                         "2099-01-01T12:00:00")
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_service_account_with_aware_api_token_expiry_json(self, post_event):
+        Group.objects.create(name="Editor")
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            result = json.loads(self.call_command("yolo", "fomo@example.com",
+                                                  "--service-account", "--role", "Editor",
+                                                  "--api-token-name", "Terraform",
+                                                  "--api-token-expiry", "2099-01-01T12:00:00+02:00",
+                                                  "--json"))
+        self.assertTrue(result["api_token_created"])
+        user = User.objects.get(email="fomo@example.com")
+        token = user.apitoken_set.get()
+        self.assertEqual(token.name, "Terraform")
+        self.assertEqual(token.expiry, datetime(2099, 1, 1, 10, 0))
+        self.assertEqual(APIToken.objects._hash_key(result["api_token"]), token.hashed_key)
+        self.assert_events_published(2, callbacks, post_event)
+        self.assert_is_audit_event(
+            self._create_expected_user_created_event_serialization(user),
+            self._user_metadata_object(user),
+            post_event
+        )
+        self.assert_is_audit_event(
+            self._create_expected_api_token_created_event_serialization(user),
+            self._api_token_metadata_object(user),
+            post_event,
+            expected_order=1
+        )
+        self.assertEqual(post_event.call_args_list[1].args[0].payload["object"]["new_value"]["expiry"],
+                         "2099-01-01T10:00:00")
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_create_user_with_api_token_json(self, post_event):
