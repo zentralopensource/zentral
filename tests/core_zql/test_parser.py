@@ -1,10 +1,12 @@
 from dataclasses import FrozenInstanceError, fields
 from decimal import Decimal
+import random
+import re
 from unittest.mock import patch
 from django.test import SimpleTestCase
 from zentral.core.zql import ast
 from zentral.core.zql.errors import ZQLError, ZQLSyntaxError
-from zentral.core.zql.parser import MAX_DEPTH, parse
+from zentral.core.zql.parser import GRAMMAR_PATH, MAX_DEPTH, encode_key, encode_path, parse
 from .test_grammar import ACCEPTED_QUERIES, REJECTED_QUERIES
 
 
@@ -822,6 +824,90 @@ class ZQLParserTestCase(SimpleTestCase):
                 ast.Number(3)
             )
         )
+
+    # the keys, as a query writes them
+
+    def assert_key_round_trip(self, key):
+        first, member_key = encode_key(key), encode_key(key, first=False)
+        self.assertEqual(parse(f"events | where {first}").stages[0].test, path(key))
+        self.assertEqual(parse(f"events | where a.{member_key}").stages[0].test, path("a", member(key)))
+        self.assertEqual(parse(f"events | where a == {first} and {first}.{member_key}[0] is null").stages[0].test,
+                         and_(compare(path("a"), "==", path(key)),
+                              ast.NullTest(path(key, member(key), ast.Index(0)))))
+        self.assertEqual(parse(f"events | keep a, {first}").stages[0], ast.Keep(("a", key)))
+        self.assertEqual(parse(f"events | sort {first}, {first} desc | stats count() by {first}").stages,
+                         (ast.Sort((ast.SortKey(path(key)), ast.SortKey(path(key), descending=True))),
+                          ast.Stats((count(),), (ast.GroupKey(path(key)),))))
+
+    def test_encode_key(self):
+        for key, first, member_key in (("a", "a", "a"),
+                                       ("created_at", "created_at", "created_at"),
+                                       ("_a1", "_a1", "_a1"),
+                                       ("true", "`true`", "true"),
+                                       ("not", "`not`", "not"),
+                                       ("nothing", "nothing", "nothing"),
+                                       ("007", "`007`", "007"),
+                                       ("2fa_enabled", "`2fa_enabled`", "2fa_enabled"),
+                                       ("", "``", "``"),
+                                       ("workspace-one", "`workspace-one`", "`workspace-one`"),
+                                       ("with space", "`with space`", "`with space`"),
+                                       ("a`b", "`a\\`b`", "`a\\`b`"),
+                                       ('a"b', '`a"b`', '`a"b`'),
+                                       ("C:\\Users", "`C:\\\\Users`", "`C:\\\\Users`"),
+                                       ('\\"', '`\\\\"`', '`\\\\"`'),
+                                       ("a\tb", "`a\\tb`", "`a\\tb`"),
+                                       ("a\nb", "`a\\nb`", "`a\\nb`"),
+                                       ("a\x00b", "`a\\u0000b`", "`a\\u0000b`"),
+                                       ("a\x1fb", "`a\\u001fb`", "`a\\u001fb`"),
+                                       ("a/b", "`a/b`", "`a/b`"),
+                                       ("é", "`é`", "`é`"),
+                                       ("a\u00a0b", "`a\u00a0b`", "`a\u00a0b`"),
+                                       ("\U0001f600", "`\U0001f600`", "`\U0001f600`")):
+            with self.subTest(key=key):
+                self.assertEqual(encode_key(key), first)
+                self.assertEqual(encode_key(key, first=False), member_key)
+                self.assert_key_round_trip(key)
+
+    def test_encode_key_keywords(self):
+        with open(GRAMMAR_PATH) as f:
+            keywords = set(re.findall(r'^_?[A-Z_]+: "([a-z]+)"', f.read(), re.MULTILINE))
+        self.assertGreaterEqual(keywords, {"where", "stats", "by", "as", "and", "or", "in", "is", "desc", "true"})
+        for keyword in sorted(keywords | {"not", "true", "false", "null", "linked", "where"}):
+            with self.subTest(keyword=keyword):
+                self.assertEqual(encode_key(keyword, first=False), keyword)
+                self.assert_key_round_trip(keyword)
+                self.assert_key_round_trip(keyword + "s")
+
+    def test_encode_key_round_trip(self):
+        generator = random.Random(20261222)
+        alphabet = "ab_09 `\"\\/-:[]()|'=!<>\t\n\r\x00\x1f\x7f\u00a0é\u2028\U0001f600"
+        for _ in range(2000):
+            key = "".join(generator.choice(alphabet) for _ in range(generator.randrange(0, 6)))
+            with self.subTest(key=key):
+                self.assert_key_round_trip(key)
+
+    def test_encode_key_without_a_spelling(self):
+        for key in ("a.b", ".", "a b.c", "\ud83d", "a\udc00"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    encode_key(key)
+                with self.assertRaises(ValueError):
+                    encode_key(key, first=False)
+
+    def test_encode_path(self):
+        for keys, text in ((("payload",), "payload"),
+                           (("machine", "workspace-one", "name"), "machine.`workspace-one`.name"),
+                           (("payload", "true", "007"), "payload.true.007"),
+                           (("true", "true"), "`true`.true"),
+                           (("with space", "", "a`b"), "`with space`.``.`a\\`b`")):
+            with self.subTest(keys=keys):
+                self.assertEqual(encode_path(keys), text)
+                self.assertEqual(
+                    parse(f"events | where {text}").stages[0].test,
+                    path(keys[0], *(member(key) for key in keys[1:]))
+                )
+        with self.assertRaises(ValueError):
+            encode_path(("payload", "a.b"))
 
     # calls
 

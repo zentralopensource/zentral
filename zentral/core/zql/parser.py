@@ -16,6 +16,11 @@ GRAMMAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grammar
 
 KEY_ESCAPE_RE = re.compile(r'\\.|"')
 KEY_ESCAPES = {"\\`": "`", '"': '\\"'}
+# IDENTIFIER and the word of MEMBER_KEY in the grammar: the keys that a query writes without backticks
+FIRST_KEY_RE = re.compile(r"(?!(?:not|true|false|null|linked)\Z)[A-Za-z_][A-Za-z0-9_]*")
+MEMBER_KEY_RE = re.compile(r"[A-Za-z0-9_]+")
+QUOTED_KEY_RE = re.compile(r"\\.|`")
+QUOTED_KEY_SPELLINGS = {'\\"': '"', "`": "\\`"}
 
 MAX_DEPTH = 32
 CHAIN_RULES = frozenset(("and_", "or_"))
@@ -86,6 +91,24 @@ def decode_key(token):
     # in backticks, the escapes are those of a string, and \` for a backtick
     string = KEY_ESCAPE_RE.sub(lambda m: KEY_ESCAPES.get(m[0], m[0]), token[1:-1])
     return decode_string(token.update(value=f'"{string}"'))
+
+
+def encode_key(key, first=True):
+    # the inverse of decode_key: the key as a query writes it, at the start of a path or after a dot
+    if (FIRST_KEY_RE if first else MEMBER_KEY_RE).fullmatch(key):
+        return key
+    if "." in key:
+        raise ValueError("a key with a dot has no spelling: a dot is always a separator")
+    try:
+        key.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("a key with a surrogate without its pair has no spelling") from None
+    string = json.dumps(key, ensure_ascii=False)[1:-1]
+    return "`{}`".format(QUOTED_KEY_RE.sub(lambda m: QUOTED_KEY_SPELLINGS.get(m[0], m[0]), string))
+
+
+def encode_path(keys):
+    return ".".join(encode_key(key, first=i == 0) for i, key in enumerate(keys))
 
 
 @v_args(inline=True)
