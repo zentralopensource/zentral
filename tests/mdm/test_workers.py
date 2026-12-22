@@ -13,6 +13,8 @@ from .utils import force_dep_enrollment_session, force_enrolled_user, force_push
 class MDMWorkersTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
+        # The worker queries compare the ages with NOW(), the start of the transaction of the test class.
+        # A test can run a few seconds later, so its objects need ages far from the limits.
         cls.mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
         cls.mbu.create_enrollment_business_unit()
         cls.push_certificate = force_push_certificate(with_material=True, reduced_key_size=False)
@@ -309,7 +311,7 @@ class MDMWorkersTestCase(TestCase):
         )
         enrolled_device = session.enrolled_device
         self.assertIsNone(enrolled_device.last_notified_at)
-        enrolled_device.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_device.created_at -= timedelta(hours=1)  # Old enough
         enrolled_device.save()
         w = DevicesAPNSWorker()
         w.run(only_once=True)
@@ -327,7 +329,7 @@ class MDMWorkersTestCase(TestCase):
         )
         enrolled_device = session.enrolled_device
         self.assertIsNone(enrolled_device.last_notified_at)
-        enrolled_device.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_device.created_at -= timedelta(hours=1)  # Old enough
         enrolled_device.save()
         w = DevicesAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
@@ -371,7 +373,7 @@ class MDMWorkersTestCase(TestCase):
         )
         enrolled_device = session.enrolled_device
         self.assertIsNone(enrolled_device.last_notified_at)
-        enrolled_device.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_device.created_at -= timedelta(hours=1)  # Old enough
         enrolled_device.save()
         w = DevicesAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
@@ -458,7 +460,7 @@ class MDMWorkersTestCase(TestCase):
         )
         enrolled_device = session.enrolled_device
         self.assertIsNone(enrolled_device.last_notified_at)
-        enrolled_device.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_device.created_at -= timedelta(hours=1)  # Old enough
         enrolled_device.save()
         w = DevicesAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
@@ -510,7 +512,7 @@ class MDMWorkersTestCase(TestCase):
         )
         enrolled_user = force_enrolled_user(session.enrolled_device)
         self.assertIsNone(enrolled_user.last_notified_at)
-        enrolled_user.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_user.created_at -= timedelta(hours=1)  # Old enough
         enrolled_user.save()
         w = UsersAPNSWorker()
         w.run(only_once=True)
@@ -529,7 +531,7 @@ class MDMWorkersTestCase(TestCase):
         enrolled_device = session.enrolled_device
         enrolled_user = force_enrolled_user(enrolled_device)
         self.assertIsNone(enrolled_user.last_notified_at)
-        enrolled_user.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_user.created_at -= timedelta(hours=1)  # Old enough
         enrolled_user.save()
         w = UsersAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
@@ -575,7 +577,7 @@ class MDMWorkersTestCase(TestCase):
         enrolled_device = session.enrolled_device
         enrolled_user = force_enrolled_user(enrolled_device)
         self.assertIsNone(enrolled_user.last_notified_at)
-        enrolled_user.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_user.created_at -= timedelta(hours=1)  # Old enough
         enrolled_user.save()
         w = UsersAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
@@ -666,7 +668,7 @@ class MDMWorkersTestCase(TestCase):
         enrolled_device = session.enrolled_device
         enrolled_user = force_enrolled_user(enrolled_device)
         self.assertIsNone(enrolled_user.last_notified_at)
-        enrolled_user.created_at -= timedelta(seconds=6)  # Old enough
+        enrolled_user.created_at -= timedelta(hours=1)  # Old enough
         enrolled_user.save()
         w = UsersAPNSWorker()
         w.run(metrics_exporter=metrics_exporter, only_once=True)
