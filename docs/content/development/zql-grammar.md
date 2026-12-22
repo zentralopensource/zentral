@@ -119,6 +119,20 @@ A query nests at most 32 levels. The query is the first level, and a stage is th
 
 The grammar accepts any depth. The parser counts the levels after it, and a deeper query is a syntax error.
 
+## Ranges
+
+The grammar accepts an integer of any size. The parser refuses, as a syntax error, a value that an event store cannot hold or cannot compute with:
+
+| Literal | Accepted |
+|---|---|
+| A number without a fraction | `-9223372036854775808` to `18446744073709551615`: a signed or an unsigned 64-bit integer |
+| A number with a fraction | The range of a 64-bit float, with as many digits as you want |
+| A duration | At most 9223372036 seconds, about 292 years: `15250w`, `106751d`, `2562047h` |
+| `limit` | `1` to `9223372036854775807` |
+| An index, and an integer argument of `linked()` | `0` to `9223372036854775807` |
+
+`limit 0` is an error. It would give no row for a query that matches events. To know if a query matches, use `limit 1`, and to know how many events match, use `stats count()`.
+
 ## The grammar
 
 ```lark

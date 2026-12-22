@@ -157,6 +157,103 @@ class ZQLParserTestCase(SimpleTestCase):
                 if isinstance(value, str):
                     value.encode("utf-8")
 
+    # the ranges of the literals
+
+    def test_integer_range(self):
+        for text, value in (("18446744073709551615", 2**64 - 1),
+                            ("9223372036854775808", 2**63),
+                            ("-9223372036854775808", -2**63)):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse_where(f"a == {text}").right, ast.Number(value))
+        larger = "integer larger than 18446744073709551615"
+        smaller = "integer smaller than -9223372036854775808"
+        self.assert_syntax_error("events | where a == 18446744073709551616", larger, 1, 21, 20)
+        self.assert_syntax_error("events | where a == 99999999999999999999", larger, 1, 21, 20)
+        self.assert_syntax_error("events | where a == 100000000000000000000", larger, 1, 21, 20)
+        self.assert_syntax_error("events | where a == -9223372036854775809", smaller, 1, 21, 20)
+        self.assert_syntax_error("events | where a == -99999999999999999999", smaller, 1, 21, 20)
+        self.assert_syntax_error("events\n| where a in (1, 18446744073709551616)", larger, 2, 18, 24)
+        self.assert_syntax_error("events | stats count() where a > 18446744073709551616", larger, 1, 34, 33)
+
+    def test_decimal_range(self):
+        for text in ("9" * 308 + ".5", "-" + "9" * 308 + ".5", "0." + "1" * 5000, "0." + "0" * 400 + "1"):
+            with self.subTest(text=text):
+                number = self.parse_where(f"a == {text}").right
+                self.assertEqual(number, ast.Number(Decimal(text)))
+                self.assertEqual(format(number.value, "f"), text)
+        # a decimal too small for a float is 0 as a float, and it is in range
+        self.assertEqual(float(self.parse_where("a == 0." + "0" * 400 + "1").right.value), 0.0)
+        message = "number out of the range of a 64-bit float"
+        self.assert_syntax_error("events | where a == " + "9" * 309 + ".5", message, 1, 21, 20)
+        self.assert_syntax_error("events | where a == -" + "9" * 309 + ".5", message, 1, 21, 20)
+        self.assert_syntax_error("events | where a == 1" + "0" * 400 + ".0", message, 1, 21, 20)
+        self.assert_syntax_error("events | where a in (0.5, " + "9" * 309 + ".5)", message, 1, 27, 26)
+
+    def test_a_whole_number_with_a_fraction_is_a_decimal(self):
+        # so it has the range of a float, not the range of an integer
+        number = self.parse_where("a == 18446744073709551616.0").right
+        self.assertEqual(number, ast.Number(Decimal("18446744073709551616.0")))
+        self.assertIs(type(number.value), Decimal)
+
+    def test_limit_range(self):
+        self.assert_syntax_error("events | limit 0", "limit under 1", 1, 16, 15)
+        self.assert_syntax_error("events\n| where a\n| limit 0", "limit under 1", 3, 9, 25)
+        self.assert_syntax_error("events | limit 0 | limit 1", "limit under 1", 1, 16, 15)
+        larger = "integer larger than 9223372036854775807"
+        self.assert_syntax_error("events | limit 9223372036854775808", larger, 1, 16, 15)
+        self.assert_syntax_error("events | limit 18446744073709551615", larger, 1, 16, 15)
+
+    def test_index_range(self):
+        self.assertEqual(self.parse_where("a[0]").segments, (ast.Index(0),))
+        self.assertEqual(self.parse_where("a[9223372036854775807]").segments, (ast.Index(2**63 - 1),))
+        larger = "integer larger than 9223372036854775807"
+        self.assert_syntax_error("events | where a[9223372036854775808] == 1", larger, 1, 18, 17)
+        self.assert_syntax_error("events | where a.b[1][99999999999999999999]", larger, 1, 23, 22)
+
+    def test_linked_integer_range(self):
+        self.assertEqual(
+            self.parse_where("linked(Santa::Configuration, 0, 9223372036854775807)").args,
+            (ast.Number(0), ast.Number(2**63 - 1))
+        )
+        larger = "integer larger than 9223372036854775807"
+        self.assert_syntax_error("events | where linked(Santa::Configuration, 9223372036854775808)", larger, 1, 45, 44)
+        self.assert_syntax_error('events | where linked("a", "b", 18446744073709551615)', larger, 1, 33, 32)
+
+    def test_duration_range(self):
+        message = "duration longer than 9223372036 seconds"
+        for unit, largest in (("s", 9223372036), ("m", 153722867), ("h", 2562047), ("d", 106751), ("w", 15250)):
+            with self.subTest(unit=unit):
+                duration = self.parse_where(f"created_at > now() - {largest}{unit}").right.duration
+                self.assertEqual(duration, ast.Duration(largest, ast.DurationUnit(unit)))
+                # a datetime of an event store counts the nanoseconds in a signed 64-bit integer
+                self.assertLess(duration.seconds * 10**9, 2**63)
+                self.assertGreaterEqual((largest + 1) * duration.unit.seconds * 10**9, 2**63)
+                self.assert_syntax_error(f"events | where a > now() - {largest + 1}{unit}", message, 1, 28, 27)
+        self.assert_syntax_error("events | where a == 99999999999999999999999d", message, 1, 21, 20)
+        self.assert_syntax_error("events | where a in (1d, 106752d)", message, 1, 26, 25)
+        self.assert_syntax_error("events | where now() - 1d - 15251w > a", message, 1, 29, 28)
+
+    def test_duration_seconds(self):
+        for text, seconds in (("0s", 0), ("30s", 30), ("5m", 300), ("2h", 7200), ("7d", 604800), ("2w", 1209600)):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse_where(f"a == {text}").right.seconds, seconds)
+        self.assertEqual([unit.seconds for unit in ast.DurationUnit], [1, 60, 3600, 86400, 604800])
+
+    def test_more_digits_than_python_converts(self):
+        # int() raises a ValueError for more than 4300 digits
+        digits = "9" * 5000
+        for query, message, column in (
+            (f"events | where a == {digits}", "integer larger than 18446744073709551615", 21),
+            (f"events | where a == -{digits}", "integer smaller than -9223372036854775808", 21),
+            (f"events | limit {digits}", "integer larger than 9223372036854775807", 16),
+            (f"events | where a[{digits}]", "integer larger than 9223372036854775807", 18),
+            (f"events | where linked(A::B, {digits})", "integer larger than 9223372036854775807", 29),
+            (f"events | where a == {digits}d", "duration longer than 9223372036 seconds", 21),
+            (f"events | where a == {digits}.5", "number out of the range of a 64-bit float", 21),
+        ):
+            with self.subTest(query=query[:40]):
+                self.assert_syntax_error(query, message, 1, column, column - 1)
+
     # the depth of a query
 
     def test_depth_is_the_depth_of_the_ast(self):

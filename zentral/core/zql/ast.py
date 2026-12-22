@@ -29,6 +29,19 @@ class DurationUnit(StrEnum):
     DAY = "d"
     WEEK = "w"
 
+    @property
+    def seconds(self):
+        return DURATION_UNIT_SECONDS[self]
+
+
+DURATION_UNIT_SECONDS = {
+    DurationUnit.SECOND: 1,
+    DurationUnit.MINUTE: 60,
+    DurationUnit.HOUR: 3600,
+    DurationUnit.DAY: 86400,
+    DurationUnit.WEEK: 604800,
+}
+
 
 class Node:
     __slots__ = ()
@@ -57,6 +70,10 @@ class Boolean(Node):
 class Duration(Node):
     amount: int
     unit: DurationUnit
+
+    @property
+    def seconds(self):
+        return self.amount * self.unit.seconds
 
 
 Literal = String | Number | Boolean | Duration

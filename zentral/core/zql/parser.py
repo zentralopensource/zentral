@@ -1,10 +1,11 @@
 from decimal import Decimal
 from functools import cache
 import json
+import math
 import os.path
 import re
 
-from lark import Lark, Transformer, Tree, v_args
+from lark import Lark, Token, Transformer, Tree, v_args
 from lark.exceptions import UnexpectedCharacters, UnexpectedInput, VisitError
 
 from . import ast
@@ -24,6 +25,54 @@ NOT_EQUAL = "!="
 # the rules of the grammar that give no node of the AST, and the terminals that give one
 RULES_WITHOUT_NODE = frozenset(("start", "source", "condition", "alias", "group_by", "sort_order", "list"))
 TERMINALS_WITH_NODE = frozenset(("STRING", "NUMBER", "DURATION", "ENTITY_TYPE"))
+
+# An event store holds an integer as a signed or an unsigned 64-bit integer, a number with a fraction as a 64-bit
+# float, and a datetime as a count of nanoseconds in a signed 64-bit integer. Outside these ranges, ClickHouse
+# rounds an integer to a float, or makes it wrap, and it makes a datetime wrap: a wrong answer, and no error.
+MIN_INT64 = -2**63
+MAX_INT64 = 2**63 - 1
+MAX_UINT64 = 2**64 - 1
+MAX_DURATION_SECONDS = MAX_INT64 // 10**9
+MAX_INTEGER_LENGTH = len(str(MIN_INT64))
+
+
+def token_error(message, token):
+    return ZQLSyntaxError(message, token.line, token.column, token.start_pos)
+
+
+def get_integer(text, minimum, maximum):
+    # int() raises a ValueError for more than 4300 digits, and no integer in range has more than 20 characters
+    if len(text) <= MAX_INTEGER_LENGTH:
+        value = int(text)
+        if minimum <= value <= maximum:
+            return value
+    return None
+
+
+def decode_integer(token, minimum, maximum):
+    value = get_integer(token, minimum, maximum)
+    if value is None:
+        if token.startswith("-"):
+            raise token_error(f"integer smaller than {minimum}", token)
+        raise token_error(f"integer larger than {maximum}", token)
+    return value
+
+
+def decode_number(token):
+    if "." not in token:
+        return decode_integer(token, MIN_INT64, MAX_UINT64)
+    value = Decimal(token)
+    if not math.isfinite(float(value)):
+        raise token_error("number out of the range of a 64-bit float", token)
+    return value
+
+
+def decode_duration(token):
+    unit = ast.DurationUnit(token[-1])
+    amount = get_integer(token[:-1], 0, MAX_DURATION_SECONDS // unit.seconds)
+    if amount is None:
+        raise token_error(f"duration longer than {MAX_DURATION_SECONDS} seconds", token)
+    return ast.Duration(amount, unit)
 
 
 def decode_string(token):
@@ -54,16 +103,14 @@ class ASTBuilder(Transformer):
 
     MEMBER_KEY = QUOTED_KEY
 
-    def INT(self, token):
-        return int(token)
-
-    INDEX = INT
+    def INDEX(self, token):
+        return decode_integer(token, 0, MAX_INT64)
 
     def NUMBER(self, token):
-        return ast.Number(Decimal(token) if "." in token else int(token))
+        return ast.Number(decode_number(token))
 
     def DURATION(self, token):
-        return ast.Duration(int(token[:-1]), ast.DurationUnit(token[-1]))
+        return decode_duration(token)
 
     def STRING(self, token):
         return ast.String(decode_string(token))
@@ -128,7 +175,11 @@ class ASTBuilder(Transformer):
     def sort_order(self, token):
         return token.type == "DESC"
 
-    def limit(self, count):
+    def limit(self, token):
+        count = decode_integer(token, 0, MAX_INT64)
+        if not count:
+            # no row, where a caller reads "no event": "limit 1" answers "is there one", and "stats count()" counts
+            raise token_error("limit under 1", token)
         return ast.Limit(count)
 
     def keep(self, *keys):
@@ -187,7 +238,10 @@ class ASTBuilder(Transformer):
         return ast.Call(name, args)
 
     def linked(self, target, *args):
-        return ast.Linked(target, tuple(ast.Number(arg) if isinstance(arg, int) else arg for arg in args))
+        return ast.Linked(
+            target,
+            tuple(ast.Number(decode_integer(arg, 0, MAX_INT64)) if isinstance(arg, Token) else arg for arg in args)
+        )
 
     def path(self, root, *segments):
         return ast.Path(root, segments)

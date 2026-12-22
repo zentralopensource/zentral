@@ -40,6 +40,9 @@ class ZQLErrorsTestCase(SimpleTestCase):
             "events |",
             'events | where a == "\\q"',
             "events | where " + 40 * "not " + "a",
+            "events | limit 0",
+            "events | where a == 18446744073709551616",
+            "events | where a > now() - 9223372037s",
         ):
             with self.subTest(query=query):
                 with self.assertRaises(ZQLSyntaxError) as cm:
