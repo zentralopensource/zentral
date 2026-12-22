@@ -100,7 +100,7 @@ The only arithmetic is a datetime plus or minus a duration. The right side of `+
 
 - **Spaces**, tabs and line breaks separate the words, and a query can have as many as you want between two of them. A no-break space is a space: a query that you paste from a web page can have one.
 - **Comments** start with `//` and stop at the end of the line.
-- **Strings** are in double quotes. The escapes are the JSON escapes: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`. Another escape is an error. A control character, a newline included, is an error in a string: write it with an escape.
+- **Strings** are in double quotes. The escapes are the JSON escapes: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`. Another escape is an error. A character above U+FFFF is two `\uXXXX` escapes, a pair of surrogates: `\ud83d\ude00` is one character. A surrogate without its pair is an error. A control character, a newline included, is an error in a string: write it with an escape.
 - **Numbers** are an integer or a decimal, with an optional leading `-`. There is no exponent and no leading zero: `007` is an error.
 - **Durations** are an integer and a unit: `s`, `m` (minutes), `h`, `d` or `w`. For example `7d`. The integer has no leading zero: `07d` is an error.
 - **`limit` and an index** take an integer with no sign and no leading zero: `limit 007` and `machine.tags[01]` are errors.
@@ -274,14 +274,17 @@ ENTITY_TYPE: /[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+/
 // A key that is not an identifier: a space, a hyphen, a backtick, no character at all.
 // The escapes are those of a string, and "\`". A control character is written with an escape.
 // Never a dot, which is always a separator: not as a character, and not as "\u002e".
+// A surrogate comes with its pair, as in a string.
 QUOTED_KEY: _BACKTICKS
-_BACKTICKS: /`([^`.\\\x00-\x1f]|\\([`"\\\/bfnrt]|u(?!002[eE])[0-9a-fA-F]{4}))*`/
+_BACKTICKS: /`([^`.\\\x00-\x1f\ud800-\udfff]|\\([`"\\\/bfnrt]|u(?!002[eE]|[dD][89a-fA-F])[0-9a-fA-F]{4}|u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}))*`/
 // No leading zero in a number, as in JSON: "007" is not 7.
 INT: /0|[1-9][0-9]*/
 NUMBER: /-?(0|[1-9][0-9]*)(\.[0-9]+)?(?![A-Za-z0-9_.])/
 DURATION: /(0|[1-9][0-9]*)[smhdw](?![A-Za-z0-9_])/
 // The JSON escapes. A control character, a newline included, is written with an escape.
-STRING: /"([^"\\\x00-\x1f]|\\(["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"/
+// A surrogate is half of a character above U+FFFF, and it comes with its pair: "\ud83d\ude00" is one character.
+// A surrogate alone is not a character, as an escape or as it is, and no store has a value to compare it with.
+STRING: /"([^"\\\x00-\x1f\ud800-\udfff]|\\(["\\\/bfnrt]|u(?![dD][89a-fA-F])[0-9a-fA-F]{4}|u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}))*"/
 
 COMMENT: /\/\/[^\n]*/
 // A no-break space is a space: a query pasted from a web page or a chat can have one, and it does not show.

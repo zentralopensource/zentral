@@ -120,6 +120,9 @@ ACCEPTED_QUERIES = (
     'events | where payload.text == "a \\"quoted\\" word, and a \\\\ backslash"',
     'events | where payload.text == "\\/ \\b \\f \\n \\r \\t \\u00e9 \\u00E9"',
     'events | where payload.text == "é…"',
+    # a surrogate with its pair is one character, with an escape or as it is
+    'events | where payload.text == "\\ud83d\\ude00 \\uD83D\\uDE00 \\ud800\\udc00 \\udbff\\udfff"',
+    'events | where payload.text == "\\ud7ff \\ue000 \\ucafe \\uface \\u0d83" and payload.`\\ud83d\\ude00` == "😀"',
     'events | where payload.count >= -1 and payload.ratio < 0.5 and payload.delta != -2.25',
     'events | where payload.enabled == true and payload.disabled == false',
     'events | where payload.`true` == true and payload.not == 1 and `true` == 2 and payload.linked == 3'
@@ -221,6 +224,18 @@ REJECTED_QUERIES = (
     'events | where payload.text == "\\U00e9"',
     'events | where payload.text == "a\nb"',
     'events | where payload.text == "a\tb"',
+    # a surrogate without its pair is not a character, with an escape or as it is
+    'events | where payload.text == "\\ud83d"',
+    'events | where payload.text == "\\ude00"',
+    'events | where payload.text == "\\uDBFF"',
+    'events | where payload.text == "\\ude00\\ud83d"',
+    'events | where payload.text == "\\ud83d\\ud83d"',
+    'events | where payload.text == "\\ud83dx"',
+    'events | where payload.text == "\\ud83d\\u0041"',
+    'events | where payload.text == "\\ud83d \\ude00"',
+    'events | where payload.text == "\\ud83d\\ude0"',
+    'events | where payload.text == "a\ud83db"',
+    'events | where payload.text == "\udc00"',
     # lists: one or more, no trailing comma
     'events | where type in ()',
     'events | where type in ("a", "b",)',
@@ -254,6 +269,11 @@ REJECTED_QUERIES = (
     'events | where payload.`a\\u00e` == "x"',
     'events | where payload.`a\\` == "x"',
     'events | where `a``b` == "x"',
+    # in backticks too, a surrogate comes with its pair
+    'events | where payload.`\\ud83d` == "x"',
+    'events | where payload.`\\udc00\\ud83d` == "x"',
+    'events | where `a\ud83d` == "x"',
+    'events | keep `\\ud83d`',
     # a dot written with an escape is a dot
     'events | where payload.`a\\u002eb` == "x"',
     'events | where payload.`a\\u002Eb` == "x"',
