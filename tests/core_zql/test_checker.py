@@ -304,6 +304,7 @@ REFUSED = (
     ('events | where datetrunc(created_at, 1d) > now()', 'unknown function "datetrunc", did you mean "dateTrunc"?'),
     ('events | where toNumber(payload.a) > 1', 'unknown function "toNumber", did you mean "number"?'),
     ('events | where f(payload.a) > 1', 'unknown function "f"'),
+    ('events | where Linked("file", 1)', 'unknown function "Linked", did you mean "linked"?'),
     ('events | stats countdistinct(serial_number) as n',
      'unknown function "countdistinct", did you mean "countDistinct"?'),
     ('events | where number() > 1', '`number()` takes 1 argument, and not 0'),

@@ -10,7 +10,7 @@ from . import ast
 from .datetimes import DATETIME_EXAMPLES, read_datetime
 from .errors import ZQLCheckError
 from .parser import MAX_INT64, encode_key
-from .registry import FUNCTIONS, ORDERED_TYPES, Capability, Type
+from .registry import CAPABILITY_NAMES, FUNCTIONS, LINKED, ORDERED_TYPES, Capability, Type
 from .sources import Array, Dynamic, Field, Object, Scalar, Source, sources as registered_sources
 
 
@@ -110,12 +110,6 @@ class AggregateScope:
 
 
 READERS = MappingProxyType({Type.DATETIME: "datetime()", Type.NUMBER: "number()", Type.STRING: "string()"})
-NEEDS = MappingProxyType({
-    Capability.LINKED_OBJECTS: "linked objects",
-    Capability.PROBE_MATCHES: "probe matches",
-    Capability.TIME: "a time",
-})
-LINKED_NEEDS = frozenset((Capability.LINKED_OBJECTS,))
 # the aggregates that give away nothing of what they read
 COUNTS = frozenset(("count", "countDistinct"))
 DURATION_ONLY = frozenset((Type.DURATION,))
@@ -300,7 +294,7 @@ class Checker:
 
     def check_needs(self, needs, what, scope):
         for capability in sorted(needs - scope.capabilities):
-            raise ZQLCheckError(f"{what} needs {NEEDS[capability]}, and {scope.rows} have none")
+            raise ZQLCheckError(f"{what} needs {CAPABILITY_NAMES[capability]}, and {scope.rows} have none")
 
     # paths
 
@@ -464,7 +458,7 @@ class Checker:
         return Value(type=Type.BOOL, test=True, enumerable=True, paths=left.paths, discloses=left.discloses)
 
     def check_linked(self, node, scope):
-        self.check_needs(LINKED_NEEDS, "`linked()`", scope)
+        self.check_needs(LINKED.needs, "`linked()`", scope)
         match node.target:
             case ast.EntityType(name=name):
                 if name not in self.source.entity_types:
@@ -478,7 +472,7 @@ class Checker:
     def get_function(self, name):
         function = FUNCTIONS.get(name)
         if function is None:
-            raise ZQLCheckError(f'unknown function "{name}"{did_you_mean(name, FUNCTIONS)}')
+            raise ZQLCheckError(f'unknown function "{name}"{did_you_mean(name, (*FUNCTIONS, LINKED.name))}')
         return function
 
     def check_call(self, function, node, scope):
