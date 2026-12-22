@@ -45,6 +45,8 @@ The grammar of ZQL, the Zentral query language for events, is in `zentral/core/z
 
 `zentral.core.zql` is a Zentral app now, enabled in every deployment like the other core apps. It parses a ZQL query into a syntax tree, and a syntax error gives the line and the column of the mistake. A query nests at most 32 levels, and the development documentation says what a level is. The parser refuses `limit 0`, and a number, an index or a duration out of the ranges that the same page lists. Nothing calls the parser yet.
 
+`zentral.core.events` is a Zentral app now, enabled in every deployment like the other core apps. No configuration change is necessary.
+
 
 #### Documentation
 

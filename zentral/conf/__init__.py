@@ -132,6 +132,7 @@ class ZentralSettings(ConfigDict):
         for app in ["accounts",
                     "realms",
                     "zentral.core.compliance_checks",
+                    "zentral.core.events",
                     "zentral.core.incidents",
                     "zentral.core.probes",
                     "zentral.core.stores",
