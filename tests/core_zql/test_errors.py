@@ -1,0 +1,67 @@
+import copy
+import pickle
+from django.test import SimpleTestCase
+from zentral.core.zql.errors import ZQLError, ZQLSyntaxError
+from zentral.core.zql.parser import parse
+
+
+class ZQLErrorsTestCase(SimpleTestCase):
+    def assert_same_error(self, error, other):
+        self.assertIsNot(other, error)
+        self.assertIs(type(other), type(error))
+        self.assertEqual(str(other), str(error))
+        self.assertEqual(other.args, error.args)
+        self.assertEqual((other.message, other.line, other.column, other.offset),
+                         (error.message, error.line, error.column, error.offset))
+
+    def test_syntax_error(self):
+        error = ZQLSyntaxError("unexpected '<'", 1, 22, 21)
+        self.assertIsInstance(error, ZQLError)
+        self.assertEqual(str(error), "unexpected '<' at line 1, column 22")
+        self.assertEqual(error.args, ("unexpected '<' at line 1, column 22",))
+        self.assertEqual((error.message, error.line, error.column, error.offset), ("unexpected '<'", 1, 22, 21))
+
+    def test_syntax_error_pickle(self):
+        # the test runner pickles the error of a test that fails in another process
+        error = ZQLSyntaxError("unexpected '<'", 1, 22, 21)
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            with self.subTest(protocol=protocol):
+                self.assert_same_error(error, pickle.loads(pickle.dumps(error, protocol)))
+
+    def test_syntax_error_copy(self):
+        error = ZQLSyntaxError("unexpected end of query", 2, 13, 19)
+        self.assert_same_error(error, copy.copy(error))
+        self.assert_same_error(error, copy.deepcopy(error))
+
+    def test_syntax_error_of_the_parser(self):
+        # the test runner pickles an error with its context, and the error of lark cannot be pickled
+        for query in (
+            "events | where a < b < c",
+            "events |",
+            'events | where a == "\\q"',
+        ):
+            with self.subTest(query=query):
+                with self.assertRaises(ZQLSyntaxError) as cm:
+                    parse(query)
+                self.assertIsNone(cm.exception.__context__)
+                self.assertIsNone(cm.exception.__cause__)
+                self.assert_same_error(cm.exception, pickle.loads(pickle.dumps(cm.exception)))
+
+    def test_syntax_error_pickle_keeps_the_notes(self):
+        error = ZQLSyntaxError("unexpected '<'", 1, 22, 21)
+        error.add_note("a note")
+        other = pickle.loads(pickle.dumps(error))
+        self.assert_same_error(error, other)
+        self.assertEqual(other.__notes__, ["a note"])
+
+    def test_syntax_error_subclass_pickle(self):
+        class OtherSyntaxError(ZQLSyntaxError):
+            pass
+
+        error = OtherSyntaxError("unexpected '<'", 1, 22, 21)
+        self.assertIs(type(copy.copy(error)), OtherSyntaxError)
+
+    def test_error_pickle(self):
+        error = pickle.loads(pickle.dumps(ZQLError("a message")))
+        self.assertIs(type(error), ZQLError)
+        self.assertEqual(error.args, ("a message",))

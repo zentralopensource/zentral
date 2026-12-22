@@ -43,7 +43,7 @@ Several Zentral deployments can share a Google Cloud project now. The `google_pu
 
 The grammar of ZQL, the Zentral query language for events, is in `zentral/core/zql/grammar.lark`. It is a Lark grammar, and the development documentation publishes it with its precedence and lexical rules. A string or a key with a surrogate without its pair, for example `"\ud83d"`, is a syntax error. No endpoint runs ZQL queries yet. `lark` is a direct dependency now, at the version that `cel-python` already installs.
 
-`zentral.core.zql` is a Zentral app now, enabled in every deployment like the other core apps.
+`zentral.core.zql` is a Zentral app now, enabled in every deployment like the other core apps. It parses a ZQL query into a syntax tree, and a syntax error gives the line and the column of the mistake. Nothing calls the parser yet.
 
 
 #### Documentation
