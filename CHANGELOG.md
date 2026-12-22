@@ -47,6 +47,8 @@ The grammar of ZQL, the Zentral query language for events, is in `zentral/core/z
 
 A checker reads the syntax tree of a ZQL query against the source that the query names. It refuses a query that the grammar accepts and that has no meaning, and says why: an unknown field or function, with the nearest name, a comparison between values of two types, an aggregate outside a `stats` stage, or two columns with the same name. For a query that it accepts, it gives the columns of the result, the paths that the query reads, and the paths that the result gives away. A datetime in a query is written `"2026-12-01"`, `"2026-12-01 10:30"` or `"2026-12-01T10:30:00Z"`, in UTC when it has no offset, and the checker refuses a string in another form where a datetime is expected. A value that a field does not list, for example an unknown event type, gives a warning, and the query still runs. No source is registered yet, and nothing calls the checker.
 
+The ZQL reference is a new page of the development documentation. It describes the stages, the aggregates, the functions, the operators, the paths and the literals of the language, each one with its syntax and its examples, and the types of the values, and it ends with the grammar. Zentral generates the page from the registry of the language, `zentral/core/zql/registry.py`. The checker reads the same registry, so the signature of a function and its documentation are one entry. The tests fail when a construct of the grammar has no entry in the registry, when the checker refuses an example, and when the page is not the generated one. No endpoint runs ZQL queries yet.
+
 `zentral.core.events` is a Zentral app now, enabled in every deployment like the other core apps. No configuration change is necessary.
 
 
