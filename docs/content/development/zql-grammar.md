@@ -113,6 +113,12 @@ The only arithmetic is a datetime plus or minus a duration. The right side of `+
 - At the start of an expression, and in an alias, `not`, `true`, `false`, `null` and `linked` are not names. To select a key with one of these names at the start of a path, use backticks: `` `true` ``. After a dot, no word is a keyword.
 - An entity type, for example `Santa::Configuration`, is only the first argument of `linked()`. The other arguments are strings and integers.
 
+## Depth
+
+A query nests at most 32 levels. The query is the first level, and a stage is the second. An operator, a function call, a path, a part of a path and a literal are one level each, inside the construct that holds them: `events | where not a.b` has 5 levels, for the query, the stage, `not`, the path and its key `b`. A chain of `and` or of `or` is one level, whatever its length, and parentheses add none. A negated operator is two levels, for `not` and for its test: `events | where a != 1` has 5 levels, and `events | where a == 1` has 4.
+
+The grammar accepts any depth. The parser counts the levels after it, and a deeper query is a syntax error.
+
 ## The grammar
 
 ```lark

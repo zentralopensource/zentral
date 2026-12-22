@@ -39,6 +39,7 @@ class ZQLErrorsTestCase(SimpleTestCase):
             "events | where a < b < c",
             "events |",
             'events | where a == "\\q"',
+            "events | where " + 40 * "not " + "a",
         ):
             with self.subTest(query=query):
                 with self.assertRaises(ZQLSyntaxError) as cm:

@@ -1,9 +1,10 @@
 from dataclasses import FrozenInstanceError, fields
 from decimal import Decimal
+from unittest.mock import patch
 from django.test import SimpleTestCase
 from zentral.core.zql import ast
 from zentral.core.zql.errors import ZQLError, ZQLSyntaxError
-from zentral.core.zql.parser import parse
+from zentral.core.zql.parser import MAX_DEPTH, parse
 from .test_grammar import ACCEPTED_QUERIES, REJECTED_QUERIES
 
 
@@ -19,6 +20,14 @@ def iter_values(value):
     elif isinstance(value, tuple):
         for item in value:
             yield from iter_values(item)
+
+
+def node_depth(value):
+    if isinstance(value, ast.Node):
+        return 1 + max((node_depth(getattr(value, field.name)) for field in fields(value)), default=0)
+    if isinstance(value, tuple):
+        return max((node_depth(item) for item in value), default=0)
+    return 0
 
 
 def path(root, *segments):
@@ -78,6 +87,7 @@ class ZQLParserTestCase(SimpleTestCase):
                         self.assertIn(type(value), VALUE_TYPES)
                 self.assertEqual(tree, parse(query))
                 self.assertEqual(hash(tree), hash(parse(query)))
+                self.assertLess(node_depth(tree), MAX_DEPTH // 2)
 
     def test_rejected_queries(self):
         for query in REJECTED_QUERIES:
@@ -146,6 +156,99 @@ class ZQLParserTestCase(SimpleTestCase):
             for value in iter_values(parse(query)):
                 if isinstance(value, str):
                     value.encode("utf-8")
+
+    # the depth of a query
+
+    def test_depth_is_the_depth_of_the_ast(self):
+        for query, depth in (("events", 1),
+                             ("events | limit 1", 2),
+                             ("events | where a", 3),
+                             ("events | where a.b", 4),
+                             ("events | where not a", 4),
+                             ("events | where a == 1", 4),
+                             ("events | where a != 1", 5),
+                             ("events | where a in (1)", 4),
+                             ("events | where a not in (1)", 5),
+                             ("events | where a is null", 4),
+                             ("events | where a is not null", 5),
+                             ('events | where a not contains "x"', 5),
+                             ("events | where a[where b].c == 1", 6),
+                             ("events | stats count()", 4),
+                             ("events | stats count() where a by b", 4)):
+            with self.subTest(query=query):
+                self.assertEqual(node_depth(parse(query)), depth)
+
+    def test_depth_of_the_corpus(self):
+        # the parser counts the levels in the parse tree, before it builds the AST
+        for query in ACCEPTED_QUERIES:
+            with self.subTest(query=query):
+                depth = node_depth(parse(query))
+                with patch("zentral.core.zql.parser.MAX_DEPTH", depth):
+                    parse(query)
+                with patch("zentral.core.zql.parser.MAX_DEPTH", depth - 1):
+                    with self.assertRaises(ZQLSyntaxError) as cm:
+                        parse(query)
+                self.assertEqual(cm.exception.message, f"nested deeper than {depth - 1} levels")
+
+    def test_max_depth(self):
+        self.assertEqual(MAX_DEPTH, 32)
+        where = "events | where "
+        # the largest count that parses, and the text at the place of the error with one more
+        for name, build_query, count, found in (
+            ("not", lambda n: where + "not " * n + "a", 29, "a"),
+            ("not, a literal", lambda n: where + "not " * n + '"x"', 29, '"x"'),
+            ("calls", lambda n: where + "f(" * n + "a" + ")" * n, 29, "a)"),
+            ("element tests", lambda n: where + "t[where " * n + "a" + "]" * n + " is null", 14, "[where a]"),
+            ("datetime arithmetic", lambda n: where + "now()" + " - 1d" * n + " > a", 28, "now() - 1d"),
+            ("flatten", lambda n: where + "not " * n + "a[]", 28, "[]"),
+            ("linked", lambda n: where + "not " * n + "linked(A::B, 1)", 28, "A::B"),
+            ("list", lambda n: where + "not " * n + 'a in ("x")', 28, "a in"),
+            ("not equal", lambda n: where + "not " * n + "a != 1", 27, "a != 1"),
+            ("not in", lambda n: where + "not " * n + 'a not in ("x")', 27, "a not in"),
+            ("not startswith", lambda n: where + "not " * n + 'a not startswith "x"', 27, "a not startswith"),
+            ("is not null", lambda n: where + "not " * n + "a is not null", 27, "a is not null"),
+            ("chain", lambda n: where + "not " * n + "(b or c or d)", 28, "b or c or d"),
+            ("test of an aggregate", lambda n: "events | stats count() where " + "not " * n + "a", 28, "a"),
+            ("group key", lambda n: "events | stats count() by " + "not " * n + "a", 28, "a"),
+            ("sort key", lambda n: "events | sort " + "not " * n + "a desc", 28, "a desc"),
+            ("paths", lambda n: "events | paths by " + "not " * n + "a as b", 28, "a as b"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(node_depth(parse(build_query(count))), MAX_DEPTH)
+                query = build_query(count + 1)
+                with self.assertRaises(ZQLSyntaxError) as cm:
+                    parse(query)
+                error = cm.exception
+                self.assertEqual(error.message, "nested deeper than 32 levels")
+                self.assertEqual(error.line, 1)
+                self.assertEqual(error.column, error.offset + 1)
+                self.assertTrue(query[error.offset:].startswith(found), query[error.offset:])
+
+    def test_max_depth_error(self):
+        self.assert_syntax_error(
+            "events\n| where a\n| where " + "not " * 30 + "a\n| limit 1",
+            "nested deeper than 32 levels", 3, 129, 145
+        )
+        # the first place in the text
+        self.assert_syntax_error(
+            "events | where " + "not " * 30 + "a and " + "not " * 40 + "b",
+            "nested deeper than 32 levels", 1, 132, 131
+        )
+
+    def test_a_chain_is_one_level(self):
+        tests = " or ".join("a" for _ in range(5000))
+        self.assertEqual(node_depth(parse(f"events | where {tests}")), 4)
+        tree = parse("events | where " + "not " * 28 + f"({tests})")
+        self.assertEqual(node_depth(tree), MAX_DEPTH)
+
+    def test_parentheses_are_no_level(self):
+        self.assertEqual(node_depth(parse("events | where " + "(" * 500 + "a" + ")" * 500)), 3)
+        self.assertEqual(node_depth(parse("events | where a or (b)")), 4)
+
+    def test_stages_are_no_level(self):
+        tree = parse("events" + " | where not not a" * 500)
+        self.assertEqual(len(tree.stages), 500)
+        self.assertEqual(node_depth(tree), 5)
 
     # precedence and associativity
 

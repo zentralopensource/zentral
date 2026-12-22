@@ -16,8 +16,14 @@ GRAMMAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grammar
 KEY_ESCAPE_RE = re.compile(r'\\.|"')
 KEY_ESCAPES = {"\\`": "`", '"': '\\"'}
 
+MAX_DEPTH = 32
 CHAIN_RULES = frozenset(("and_", "or_"))
+# the rules of a negated operator, which give a Not and the node of the test
+NEGATED_RULES = frozenset(("not_in", "not_contains", "not_startswith", "not_endswith", "is_not_null"))
 NOT_EQUAL = "!="
+# the rules of the grammar that give no node of the AST, and the terminals that give one
+RULES_WITHOUT_NODE = frozenset(("start", "source", "condition", "alias", "group_by", "sort_order", "list"))
+TERMINALS_WITH_NODE = frozenset(("STRING", "NUMBER", "DURATION", "ENTITY_TYPE"))
 
 
 def decode_string(token):
@@ -207,7 +213,7 @@ class ASTBuilder(Transformer):
 
 @cache
 def get_lark_parser():
-    return Lark.open(GRAMMAR_PATH, parser="lalr")
+    return Lark.open(GRAMMAR_PATH, parser="lalr", propagate_positions=True)
 
 
 def flatten_chain(tree):
@@ -222,12 +228,33 @@ def flatten_chain(tree):
     tree.children = operands
 
 
-def flatten_chains(tree):
-    # The transformer is recursive, and a chain of "and" or of "or" is a tree as deep as the chain is long.
-    # The subtrees come from the top, so the first node of a chain takes the operands of the whole chain.
-    for subtree in tree.iter_subtrees_topdown():
-        if subtree.data in CHAIN_RULES:
-            flatten_chain(subtree)
+def prepare_tree(tree):
+    # The transformer and the walks of the AST are recursive. This walk is not, and it runs first.
+    # A chain of "and" or of "or" is a tree as deep as the chain is long. The walk comes from the top,
+    # so the first node of a chain takes the operands of the whole chain, and a chain is one level.
+    # The depth is the depth of the AST, and the query is the first level.
+    stack = [(tree, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, Tree):
+            if node.data in CHAIN_RULES:
+                flatten_chain(node)
+            if node.data not in RULES_WITHOUT_NODE:
+                depth += 1
+            if node.data in NEGATED_RULES or node.data == "compare" and node.children[1] == NOT_EQUAL:
+                depth += 1
+            position, children = node.meta, node.children
+        else:
+            if node.type in TERMINALS_WITH_NODE:
+                depth += 1
+            position, children = node, ()
+        if depth > MAX_DEPTH:
+            raise ZQLSyntaxError(
+                f"nested deeper than {MAX_DEPTH} levels",
+                position.line, position.column, position.start_pos
+            )
+        # the first child is the next one, so the error is at the first place in the text
+        stack.extend((child, depth) for child in reversed(children))
 
 
 def build_syntax_error(text, error):
@@ -245,7 +272,7 @@ def build_syntax_error(text, error):
 def parse(text):
     try:
         tree = get_lark_parser().parse(text)
-        flatten_chains(tree)
+        prepare_tree(tree)
         return ASTBuilder().transform(tree)
     except UnexpectedInput as e:
         error = build_syntax_error(text, e)
