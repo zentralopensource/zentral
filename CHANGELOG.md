@@ -45,6 +45,8 @@ The grammar of ZQL, the Zentral query language for events, is in `zentral/core/z
 
 `zentral.core.zql` is a Zentral app now, enabled in every deployment like the other core apps. It parses a ZQL query into a syntax tree, and a syntax error gives the line and the column of the mistake. A query nests at most 32 levels, and the development documentation says what a level is. The parser refuses `limit 0`, and a number, an index or a duration out of the ranges that the same page lists. Nothing calls the parser yet.
 
+A checker reads the syntax tree of a ZQL query against the source that the query names. It refuses a query that the grammar accepts and that has no meaning, and says why: an unknown field or function, with the nearest name, a comparison between values of two types, an aggregate outside a `stats` stage, or two columns with the same name. For a query that it accepts, it gives the columns of the result, the paths that the query reads, and the paths that the result gives away. No source is registered yet, and nothing calls the checker.
+
 `zentral.core.events` is a Zentral app now, enabled in every deployment like the other core apps. No configuration change is necessary.
 
 
