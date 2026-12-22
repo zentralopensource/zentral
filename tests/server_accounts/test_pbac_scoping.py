@@ -10,8 +10,8 @@ from django.utils.crypto import get_random_string
 
 from accounts.models import Policy, User
 from pbac.entities import Action, Namespace
-from pbac.scoping import (_MAX_DEPTH, SQLMap, compile_policies, scope_queryset, values_q, visible_row_counts,
-                          visible_rows)
+from pbac.residuals import _MAX_DEPTH
+from pbac.scoping import SQLMap, compile_policies, scope_queryset, values_q, visible_row_counts, visible_rows
 from pbac.types import USER, AppliesTo, AttrSpec, ResourceType, SetOf
 from zentral.contrib.inventory.pbac import MACHINE_RESOURCE_TYPE
 from zentral.contrib.turbo.models import OneTimeJobMachine
