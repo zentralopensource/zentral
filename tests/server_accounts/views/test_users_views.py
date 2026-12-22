@@ -67,7 +67,7 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
                                                        "{}@zentral.io".format(get_random_string(12)),
                                                        get_random_string(12),
                                                        is_service_account=True)
-        # realm + matching realm user for ui_user (used by tests that need a remote session)
+        # realm + realm user linked to ui_user (used by tests that need a remote session)
         cls.realm = Realm.objects.create(
             name=get_random_string(12),
             enabled_for_login=True,
@@ -80,6 +80,7 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
             claims={"username": cls.ui_user.username, "email": cls.ui_user.email},
             username=cls.ui_user.username,
             email=cls.ui_user.email,
+            user=cls.ui_user,
         )
 
     def _create_expected_updated_event_serialization(self, prev_user, changed_user):
@@ -329,7 +330,7 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         # the remote user, the superuser and the promoted UI user
         self.assertContains(response, "<td>yes</td>", count=3)
 
-    def _force_realm_user(self, realm=None, username=None, email=None, scim_active=None):
+    def _force_realm_user(self, realm=None, username=None, email=None, scim_active=None, user=None):
         # scim_active None: a realm user that a login made
         return RealmUser.objects.create(
             realm=realm or self.realm,
@@ -337,33 +338,30 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
             scim_updated_at=None if scim_active is None else timezone.now(),
             username=username or get_random_string(12),
             email=email or "{}@zentral.io".format(get_random_string(12)),
+            user=user,
+        )
+
+    def _force_realm(self, enabled_for_login=True):
+        return Realm.objects.create(
+            name=get_random_string(12),
+            enabled_for_login=enabled_for_login,
+            backend="ldap",
+            username_claim="username",
+            email_claim="email",
         )
 
     def test_user_list_realm_users(self):
-        # the email matches, SCIM inactive
-        superuser_realm_user = self._force_realm_user(email=self.superuser.email, scim_active=False)
-        # the username matches, SCIM active
-        remote_user_realm_user = self._force_realm_user(username=self.remote_user.username, scim_active=True)
-        # the email of one user and the username of another, in another realm: on both rows
-        other_realm = Realm.objects.create(
-            name=get_random_string(12),
-            enabled_for_login=True,
-            backend="ldap",
-            username_claim="username",
-            email_claim="email",
-        )
-        conflict_realm_user = self._force_realm_user(realm=other_realm, email=self.user.email,
-                                                     username=self.remote_user.username)
-        # realm not enabled for login
-        no_login_realm = Realm.objects.create(
-            name=get_random_string(12),
-            enabled_for_login=False,
-            backend="ldap",
-            username_claim="username",
-            email_claim="email",
-        )
-        self._force_realm_user(realm=no_login_realm, email=self.user.email, scim_active=False)
-        # self.ui_user matches self.realm_user, made by a login
+        # SCIM inactive
+        superuser_realm_user = self._force_realm_user(scim_active=False, user=self.superuser)
+        # SCIM active
+        remote_user_realm_user = self._force_realm_user(scim_active=True, user=self.remote_user)
+        # the same user, linked by a realm user of another realm
+        other_realm_user = self._force_realm_user(realm=self._force_realm(), user=self.remote_user)
+        # the email matches, but no link
+        self._force_realm_user(email=self.user.email, username=self.user.username, scim_active=False)
+        # a link of a realm that is not enabled for login anymore
+        no_login_realm_user = self._force_realm_user(realm=self._force_realm(enabled_for_login=False),
+                                                     user=self.user)
         self.login("accounts.view_user", "realms.view_realmuser")
         with CaptureQueriesContext(connection) as queries:
             response = self.client.get(reverse("accounts:users"))
@@ -374,18 +372,19 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
             {u.pk: {ru.pk for ru in u.realm_users} for u in response.context["users"]},
             {self.ui_user.pk: {self.realm_user.pk},
              self.superuser.pk: {superuser_realm_user.pk},
-             self.user.pk: {conflict_realm_user.pk},
-             self.remote_user.pk: {remote_user_realm_user.pk, conflict_realm_user.pk}}
+             self.user.pk: {no_login_realm_user.pk},
+             self.remote_user.pk: {remote_user_realm_user.pk, other_realm_user.pk}}
         )
         self.assertContains(response, "Realm users", count=1)
         # only the realm user that SCIM deactivated
         self.assertContains(response, "SCIM inactive", count=1)
         self.assertNotContains(response, "SCIM active")
-        self.assertContains(response, superuser_realm_user.get_absolute_url(), count=1)
-        self.assertContains(response, conflict_realm_user.get_absolute_url(), count=2)
+        for realm_user in (self.realm_user, superuser_realm_user, remote_user_realm_user,
+                           other_realm_user, no_login_realm_user):
+            self.assertContains(response, realm_user.get_absolute_url(), count=1)
 
     def test_user_list_deleted_realm_user(self):
-        deleted_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
+        deleted_realm_user = self._force_realm_user(scim_active=False, user=self.user)
         deleted_realm_user.deleted_at = timezone.now()
         deleted_realm_user.save()
         self.login("accounts.view_user", "realms.view_realmuser")
@@ -395,7 +394,7 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertContains(response, "\n                deleted\n", count=1)
 
     def test_user_list_realm_users_without_the_realm_user_permission(self):
-        self._force_realm_user(email=self.superuser.email, scim_active=False)
+        self._force_realm_user(scim_active=False, user=self.superuser)
         self.login("accounts.view_user")
         response = self.client.get(reverse("accounts:users"))
         self.assertFalse(any(hasattr(u, "realm_users") for u in response.context["users"]))
@@ -441,15 +440,9 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
     # user detail — policies that reference the user
 
     def test_view_user_realm_users(self):
-        scim_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
-        no_login_realm = Realm.objects.create(
-            name=get_random_string(12),
-            enabled_for_login=False,
-            backend="ldap",
-            username_claim="username",
-            email_claim="email",
-        )
-        self._force_realm_user(realm=no_login_realm, email=self.user.email, scim_active=False)
+        scim_realm_user = self._force_realm_user(scim_active=False, user=self.user)
+        # the email matches, but no link
+        self._force_realm_user(email=self.user.email, username=self.user.username, scim_active=False)
         self.login("accounts.view_user", "realms.view_realmuser")
         response = self.client.get(reverse("accounts:user", args=(self.user.pk,)))
         self.assertEqual(response.context["realm_users"], [scim_realm_user])
@@ -472,8 +465,22 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertContains(response, "Realm users (0)")
         self.assertNotContains(response, "SCIM active?")
 
+    def test_view_user_realm_users_order(self):
+        realm_b = self._force_realm()
+        realm_b.name = "b" + realm_b.name
+        realm_b.save()
+        realm_a = self._force_realm()
+        realm_a.name = "a" + realm_a.name
+        realm_a.save()
+        realm_user_b = self._force_realm_user(realm=realm_b, username="a", user=self.user)
+        realm_user_a2 = self._force_realm_user(realm=realm_a, username="b", user=self.user)
+        realm_user_a1 = self._force_realm_user(realm=realm_a, username="a", user=self.user)
+        self.login("accounts.view_user", "realms.view_realmuser")
+        response = self.client.get(reverse("accounts:user", args=(self.user.pk,)))
+        self.assertEqual(response.context["realm_users"], [realm_user_a1, realm_user_a2, realm_user_b])
+
     def test_view_user_deleted_realm_user(self):
-        deleted_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
+        deleted_realm_user = self._force_realm_user(scim_active=False, user=self.user)
         deleted_realm_user.deleted_at = timezone.now()
         deleted_realm_user.save()
         self.login("accounts.view_user", "realms.view_realmuser")
@@ -488,7 +495,7 @@ class AccountUsersViewsTestCase(TestCase, LoginCase, EventAssertions):
         self.assertNotContains(response, "Realm user")
 
     def test_view_user_realm_users_without_the_realm_user_permission(self):
-        scim_realm_user = self._force_realm_user(email=self.user.email, scim_active=False)
+        scim_realm_user = self._force_realm_user(scim_active=False, user=self.user)
         self.login("accounts.view_user")
         response = self.client.get(reverse("accounts:user", args=(self.user.pk,)))
         self.assertNotIn("realm_users", response.context)

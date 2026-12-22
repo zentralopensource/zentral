@@ -2,6 +2,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import AnonymousUser, Group
 from django.http import HttpRequest
 from django.test import RequestFactory, TestCase
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from accounts.events import FailedLoginEvent
 from accounts.models import User
@@ -102,6 +103,187 @@ class RealmUtilsTestCase(TestCase):
         user.refresh_from_db()
         self.assertIsNone(user.last_login)
         self.assertTrue(user.is_superuser)
+
+    def _login_callback(self, realm_user):
+        ras = RealmAuthenticationSession.objects.create(
+            realm=realm_user.realm,
+            user=realm_user,
+            callback="realms.utils.login_callback",
+        )
+        request = RequestFactory().get("/")
+        request.session = self.client.session
+        request.user = AnonymousUser()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.assertRaises(RealmLoginRefused) as cm, \
+             self.assertLogs("server.accounts.auth_backends", level="WARNING"):
+            login_callback(request, ras)
+        self.assertEqual(cm.exception.args, (RealmLoginRefused.message,))
+        self.assertNotIn(SESSION_KEY, request.session)
+        self.assertEqual(len(post_event.call_args_list), 1)
+        event = post_event.call_args_list[0].args[0]
+        self.assertIsInstance(event, FailedLoginEvent)
+        self.assertEqual(event.metadata.serialize()["objects"],
+                         {"realms_realm": [str(realm_user.realm.pk)], "realm_user": [str(realm_user.pk)]})
+        realm_user.refresh_from_db()
+        return event.payload
+
+    def _expected_payload(self, realm_user, reason, matching_accounts=None):
+        payload = {"realm": {"pk": str(realm_user.realm.pk), "name": realm_user.realm.name},
+                   "realm_user": realm_user.serialize_for_event(),
+                   "reason": reason}
+        if matching_accounts is not None:
+            payload["matching_accounts"] = matching_accounts
+        return payload
+
+    def test_failed_login_event_first_link_inactive(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email, active=False, remote=True)
+        # the realm users of the realm that link to the user, deleted ones included
+        _, deleted_realm_user = force_realm_user(realm=realm)
+        deleted_realm_user.user = user
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        _, linked_realm_user = force_realm_user(realm=realm)
+        linked_realm_user.user = user
+        linked_realm_user.save()
+        # not a realm user of the realm
+        _, other_realm_user = force_realm_user(realm=force_realm(enabled_for_login=True))
+        other_realm_user.user = user
+        other_realm_user.save()
+        payload = self._login_callback(realm_user)
+        self.assertIsNone(realm_user.user)
+        self.assertNotIn("user", payload["realm_user"])
+        self.assertEqual(
+            payload,
+            self._expected_payload(
+                realm_user, "inactive",
+                [{"pk": user.pk,
+                  "username": user.username,
+                  "is_active": False,
+                  "linked_realm_users": sorted(
+                      [{"pk": str(deleted_realm_user.pk),
+                        "username": deleted_realm_user.username,
+                        "deleted_at": deleted_realm_user.deleted_at.isoformat()},
+                       {"pk": str(linked_realm_user.pk),
+                        "username": linked_realm_user.username,
+                        "deleted_at": None}],
+                      key=lambda d: d["username"]
+                  )}]
+            )
+        )
+
+    def test_failed_login_event_first_link_superuser(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(username=realm_user.username, superuser=True)
+        payload = self._login_callback(realm_user)
+        self.assertEqual(
+            payload,
+            self._expected_payload(realm_user, "superuser",
+                                   [{"pk": user.pk, "username": user.username, "is_active": True,
+                                     "linked_realm_users": []}])
+        )
+
+    def test_failed_login_event_first_link_service_account(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        service_account = force_user(email=realm_user.email, service_account=True)
+        payload = self._login_callback(realm_user)
+        self.assertEqual(
+            payload,
+            self._expected_payload(realm_user, "service_account",
+                                   [{"pk": service_account.pk, "username": service_account.username,
+                                     "is_active": True, "linked_realm_users": []}])
+        )
+
+    def test_failed_login_event_several_accounts(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user1 = force_user(username=realm_user.username)
+        user2 = force_user(email=realm_user.email, active=False)
+        payload = self._login_callback(realm_user)
+        self.assertEqual(
+            payload,
+            self._expected_payload(realm_user, "several_accounts",
+                                   [{"pk": user.pk, "username": user.username, "is_active": user.is_active,
+                                     "linked_realm_users": []}
+                                    for user in sorted([user1, user2], key=lambda u: u.pk)])
+        )
+
+    def test_failed_login_event_other_realm_user(self):
+        realm = force_realm(enabled_for_login=True)
+        realm.scim_enabled = True
+        realm.save()
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email, remote=True)
+        _, deleted_realm_user = force_realm_user(realm=realm)
+        deleted_realm_user.user = user
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        payload = self._login_callback(realm_user)
+        self.assertIsNone(realm_user.user)
+        self.assertEqual(
+            payload,
+            self._expected_payload(realm_user, "other_realm_user",
+                                   [{"pk": user.pk, "username": user.username, "is_active": True,
+                                     "linked_realm_users": [
+                                         {"pk": str(deleted_realm_user.pk),
+                                          "username": deleted_realm_user.username,
+                                          "deleted_at": deleted_realm_user.deleted_at.isoformat()}
+                                     ]}])
+        )
+
+    def test_failed_login_event_linked_inactive(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(active=False, remote=True)
+        realm_user.user = user
+        realm_user.save()
+        payload = self._login_callback(realm_user)
+        self.assertEqual(payload, self._expected_payload(realm_user, "inactive"))
+        self.assertEqual(payload["realm_user"]["user"], {"pk": user.pk, "username": user.username})
+
+    def test_failed_login_event_linked_superuser(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(superuser=True)
+        realm_user.user = user
+        realm_user.save()
+        payload = self._login_callback(realm_user)
+        self.assertEqual(payload, self._expected_payload(realm_user, "superuser"))
+        self.assertEqual(payload["realm_user"]["user"], {"pk": user.pk, "username": user.username})
+
+    @patch("realms.utils.authenticate", return_value=None)
+    def test_login_callback_no_user(self, authenticate):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        ras = RealmAuthenticationSession.objects.create(realm=realm, user=realm_user,
+                                                        callback="realms.utils.login_callback")
+        request = RequestFactory().get("/")
+        request.session = self.client.session
+        request.user = AnonymousUser()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.assertRaises(RealmLoginRefused) as cm:
+            login_callback(request, ras)
+        self.assertEqual(cm.exception.args, (RealmLoginRefused.message,))
+        self.assertIsNone(cm.exception.reason)
+        post_event.assert_not_called()
+
+    def test_login_callback_links_the_user(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email, remote=True)
+        ras = RealmAuthenticationSession.objects.create(realm=realm, user=realm_user,
+                                                        callback="realms.utils.login_callback")
+        request = RequestFactory().get("/")
+        request.session = self.client.session
+        request.user = AnonymousUser()
+        self.assertEqual(login_callback(request, ras, next_url="/yolo/"), "/yolo/")
+        self.assertEqual(request.user, user)
+        self.assertEqual(request.session[SESSION_KEY], str(ras.pk))
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_finalize_session_refused_login(self, post_event):

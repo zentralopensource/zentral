@@ -14,6 +14,7 @@ urlpatterns = [
          name='add_user_to_group'),
     path('users/<uuid:pk>/groups/<uuid:group_pk>/remove/', views.RemoveRealmUserFromGroupView.as_view(),
          name='remove_user_from_group'),
+    path('users/<uuid:pk>/link/<int:user_pk>/', views.LinkRealmUserView.as_view(), name='link_user'),
 
     # groups
     path('groups/', views.RealmGroupListView.as_view(), name='groups'),

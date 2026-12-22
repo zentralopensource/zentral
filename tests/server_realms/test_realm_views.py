@@ -1388,7 +1388,9 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertContains(response, group.get_absolute_url())
         self.assertContains(response, group.display_name)
         self.assertContains(response, "direct")
-        self.assertContains(response, "Zentral users (0)")
+        self.assertContains(response, "<td>Zentral user</td>\n        <td>\n          \n          -", html=False)
+        # no link on a realm that is not enabled for login
+        self.assertNotContains(response, "Matching Zentral user")
 
     def test_realm_user_scim(self):
         realm = force_realm(enabled_for_login=True)
@@ -1439,9 +1441,37 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertNotContains(response, group.get_absolute_url())
         self.assertContains(response, group.display_name)
         self.assertContains(response, "direct")
-        self.assertContains(response, "Zentral users (0)")
+        self.assertNotContains(response, "Matching Zentral user")
 
-    def test_realm_user_one_zentral_user_link(self):
+    def test_realm_user_linked_user(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user()
+        realm_user.user = user
+        realm_user.save()
+        matching_user = force_user(email=realm_user.email)
+        self.login("realms.view_realmuser", "accounts.view_user")
+        response = self.client.get(reverse("realms:user", args=(realm_user.pk,)))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "realms/realmuser_detail.html")
+        self.assertContains(response, f'<a href="{user.get_absolute_url()}">{user}</a>')
+        self.assertNotContains(response, matching_user.get_absolute_url())
+        self.assertNotContains(response, "Matching Zentral user")
+        self.assertNotIn("matching_users", response.context)
+
+    def test_realm_user_linked_user_no_user_link(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user()
+        realm_user.user = user
+        realm_user.save()
+        self.login("realms.view_realmuser")
+        response = self.client.get(reverse("realms:user", args=(realm_user.pk,)))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, user.get_absolute_url())
+        self.assertContains(response, str(user))
+
+    def test_realm_user_matching_user_link(self):
         realm = force_realm(enabled_for_login=True)
         _, realm_user = force_realm_user(realm=realm)
         user = force_user(username=realm_user.username, email=realm_user.email)
@@ -1450,9 +1480,12 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "realms/realmuser_detail.html")
         self.assertContains(response, user.get_absolute_url())
-        self.assertContains(response, "Zentral user (1)")
+        self.assertContains(response, "Matching Zentral user (1)")
+        self.assertEqual(response.context["matching_users"], [(user, [])])
+        # only a local superuser links
+        self.assertNotContains(response, "Link to this account")
 
-    def test_realm_user_one_zentral_no_user_link(self):
+    def test_realm_user_matching_user_no_user_link(self):
         realm = force_realm(enabled_for_login=True)
         _, realm_user = force_realm_user(realm=realm)
         user = force_user(username=realm_user.username, email=realm_user.email)
@@ -1461,7 +1494,223 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "realms/realmuser_detail.html")
         self.assertNotContains(response, user.get_absolute_url())
-        self.assertContains(response, "Zentral user (1)")
+        self.assertContains(response, "Matching Zentral user (1)")
+
+    def test_realm_user_no_link_reason(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email, active=False, remote=True)
+        superuser = force_user(username=realm_user.username, superuser=True)
+        # the realm users of the realm that link to the user, deleted ones included
+        _, deleted_realm_user = force_realm_user(realm=realm)
+        deleted_realm_user.user = user
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        _, linked_realm_user = force_realm_user(realm=realm)
+        linked_realm_user.user = superuser
+        linked_realm_user.save()
+        # not a realm user of the realm
+        _, other_realm_user = force_realm_user(realm=force_realm(enabled_for_login=True))
+        other_realm_user.user = user
+        other_realm_user.save()
+        self.login("realms.view_realmuser", "accounts.view_user")
+        response = self.client.get(reverse("realms:user", args=(realm_user.pk,)))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            sorted(response.context["matching_users"], key=lambda t: t[0].pk),
+            sorted([(user, [deleted_realm_user]), (superuser, [linked_realm_user])], key=lambda t: t[0].pk)
+        )
+        self.assertContains(response, "Matching Zentral users (2)")
+        self.assertContains(response, deleted_realm_user.get_absolute_url())
+        self.assertContains(response, "(deleted <span")
+        self.assertContains(response, linked_realm_user.get_absolute_url())
+        self.assertNotContains(response, other_realm_user.get_absolute_url())
+        self.assertContains(response, '<span class="badge text-bg-secondary">inactive</span>', count=1)
+        self.assertContains(response, '<span class="badge text-bg-secondary">superuser</span>', count=1)
+
+    def test_realm_user_link_buttons(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email)
+        link_url = reverse("realms:link_user", args=(realm_user.pk, user.pk))
+        self._login_superuser()
+        response = self.client.get(reverse("realms:user", args=(realm_user.pk,)))
+        self.assertContains(response, f'action="{link_url}"')
+        self.assertContains(response, "Link to this account")
+        # not for a deleted realm user
+        realm_user.deleted_at = timezone.now()
+        realm_user.save()
+        response = self.client.get(reverse("realms:user", args=(realm_user.pk,)))
+        self.assertContains(response, "Matching Zentral user (1)")
+        self.assertNotContains(response, link_url)
+
+    # link realm user
+
+    def _login_superuser_with_realm_session(self):
+        self._promote_ui_user_to_superuser()
+        realm, realm_user = force_realm_user(realm=force_realm(enabled_for_login=True))
+        ras = RealmAuthenticationSession.objects.create(realm=realm, user=realm_user,
+                                                        callback="realms.utils.login_callback")
+        self.enterContext(patch("realms.middlewares.get_session", return_value=ras))
+        self.client.force_login(self.ui_user)
+
+    def test_link_realm_user_permission_matrix(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email)
+        url = reverse("realms:link_user", args=(realm_user.pk, user.pk))
+        # anonymous
+        response = self.client.post(url)
+        self.assertRedirects(response, "{u}?next={n}".format(u=reverse("login"), n=url))
+        # not a superuser, with all the actions
+        self._login_admin()
+        self.assertEqual(self.client.post(url).status_code, 403)
+        # a superuser logged in with a realm
+        self._login_superuser_with_realm_session()
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.assertNotContains(self.client.get(reverse("realms:user", args=(realm_user.pk,))), url)
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.user)
+
+    def test_link_realm_user_get_not_allowed(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email)
+        self._login_superuser()
+        response = self.client.get(reverse("realms:link_user", args=(realm_user.pk, user.pk)))
+        self.assertEqual(response.status_code, 405)
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.user)
+
+    def test_link_realm_user_matching_users_only(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        service_account = force_user(username=realm_user.username, service_account=True)
+        for user in (force_user(), service_account):
+            with self.subTest(user=user):
+                self._login_superuser()
+                response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)))
+                self.assertEqual(response.status_code, 404)
+                realm_user.refresh_from_db()
+                self.assertIsNone(realm_user.user)
+
+    def test_link_realm_user_realm_not_enabled_for_login_404(self):
+        _, realm_user = force_realm_user()
+        user = force_user(email=realm_user.email)
+        self._login_superuser()
+        response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)))
+        self.assertEqual(response.status_code, 404)
+
+    def test_link_realm_user_deleted_or_linked_404(self):
+        realm = force_realm(enabled_for_login=True)
+        _, deleted_realm_user = force_realm_user(realm=realm)
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        _, linked_realm_user = force_realm_user(realm=realm)
+        linked_user = force_user()
+        linked_realm_user.user = linked_user
+        linked_realm_user.save()
+        self._login_superuser()
+        for realm_user in (deleted_realm_user, linked_realm_user):
+            with self.subTest(realm_user=realm_user):
+                user = force_user(email=realm_user.email)
+                response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)))
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(user.realmuser_set.count(), 0)
+
+    def test_link_realm_user(self):
+        realm = force_realm(enabled_for_login=True)
+        _, realm_user = force_realm_user(realm=realm)
+        user = force_user(email=realm_user.email, active=False, remote=True)
+        first_name = user.first_name
+        # the other realm users keep their link
+        _, deleted_realm_user = force_realm_user(realm=realm)
+        deleted_realm_user.user = user
+        deleted_realm_user.deleted_at = timezone.now()
+        deleted_realm_user.save()
+        prev_value = realm_user.serialize_for_event()
+        self._login_superuser()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)), follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "realms/realmuser_detail.html")
+        self.assertContains(response, f"Realm user linked to {user}")
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+        deleted_realm_user.refresh_from_db()
+        self.assertEqual(deleted_realm_user.user, user)
+        events = [c.args[0] for c in post_event.call_args_list]
+        self._assert_audit_event(events, "updated", realm_user, {"realm_user": [str(realm_user.pk)]}, prev_value)
+        self.assertNotIn("user", prev_value)
+        self.assertEqual(events[0].payload["object"]["new_value"]["user"], {"pk": user.pk, "username": user.username})
+        # not a SCIM realm: the user is not changed
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertEqual(user.first_name, first_name)
+
+    def _force_scim_realm_user(self, scim_active=True, scim_updated_at=True):
+        realm = force_realm(enabled_for_login=True)
+        realm.scim_enabled = True
+        realm.save()
+        _, realm_user = force_realm_user(realm=realm)
+        realm_user.scim_active = scim_active
+        if not scim_updated_at:
+            realm_user.scim_updated_at = None
+        realm_user.save()
+        return realm_user
+
+    def test_link_realm_user_scim_state(self):
+        realm_user = self._force_scim_realm_user()
+        user = force_user(email=realm_user.email, active=False, remote=True)
+        user_prev_value = user.serialize_for_event()
+        self._login_superuser()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)), follow=True)
+        self.assertContains(response, f"Realm user linked to {user}")
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(user.username, realm_user.username)
+        self.assertEqual(user.first_name, realm_user.first_name)
+        events = [c.args[0] for c in post_event.call_args_list]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0].payload["object"]["model"], "realms.realmuser")
+        self.assertEqual(events[1].payload,
+                         {"action": "updated",
+                          "object": {"model": "accounts.user",
+                                     "pk": str(user.pk),
+                                     "prev_value": user_prev_value,
+                                     "new_value": user.serialize_for_event()}})
+
+    def test_link_realm_user_scim_never_wrote_the_realm_user(self):
+        realm_user = self._force_scim_realm_user(scim_active=False, scim_updated_at=False)
+        user = force_user(email=realm_user.email, remote=True)
+        self._login_superuser()
+        response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)), follow=True)
+        self.assertContains(response, f"Realm user linked to {user}")
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+
+    def test_link_realm_user_scim_conflict(self):
+        realm_user = self._force_scim_realm_user()
+        user = force_user(email=realm_user.email, active=False, remote=True)
+        # another user has the username of the realm user
+        force_user(username=realm_user.username)
+        self._login_superuser()
+        with patch("zentral.core.queues.backends.kombu.EventQueues.post_event") as post_event, \
+             self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("realms:link_user", args=(realm_user.pk, user.pk)), follow=True)
+        self.assertContains(response, "Realm user not linked: A Zentral user with this userName already exists.")
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        post_event.assert_not_called()
 
     # add realm user to group
 
