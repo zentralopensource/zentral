@@ -676,6 +676,11 @@ Zentral gives the access to the tools behind nginx, for example Grafana and Prom
 nginx must send the prefix of the protected location in the `X-Original-URI` header, not `$request_uri`. With `$request_uri`, most requests get a 403 error. In `conf/start/docker/nginx/conf.d/zentral.conf`, each protected location sets `$zentral_extra_link_uri` to its prefix. A nested location must set it too.
 
 
+#### 🧨 A custom app registers its PBAC actions during the startup
+
+A custom app must register its PBAC actions and resource types in its `pbac` module. A registration after the startup raises an error now, because the Cedar schema would not contain it. An action on the resource types of another app can use the new `register_action_deferred()`. A deployment without custom apps needs no change.
+
+
 ### Bug fixes
 
 The web requests do not use the read-only database (`POSTGRES_RO_HOST`) anymore. It inherited `ATOMIC_REQUESTS` from the default database, so each request opened a transaction on it and checked its connection with a query, although only the inventory exports read from it. While the read replica was unavailable — a reboot, a maintenance, a failure — every request waited, the health check included, and the whole web tier stopped answering. Behind an RDS Proxy, a request could wait up to the borrow timeout of the proxy. The inventory exports still read from the read-only database, in their own transactions.

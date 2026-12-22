@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from pbac.engine import (
     ActionGroupBasename,
@@ -10,6 +10,7 @@ from pbac.engine import (
     EntityTypeConflict,
     engine,
     get_default_permission_groups,
+    RegistrationStateError,
 )
 from pbac.types import (
     AppliesTo,
@@ -959,6 +960,164 @@ class PBACEngineEntityTypeRegistryTestCase(TestCase):
                 "yoloAction", self.engine.get_namespace("Inventory"),
                 [ActionGroupBasename.ADMIN],
             )
+
+
+class PBACEngineDeferredRegistrationTestCase(SimpleTestCase):
+    # Isolated Engine() per test: the registration of the singleton is closed.
+
+    def setUp(self):
+        self.engine = Engine()
+        self.namespace = self.engine.get_namespace("Inventory")
+
+    @staticmethod
+    def applies_to_machine(engine):
+        return AppliesTo(principals=(USER,), resources=(engine.entity_types[("Machine", "Inventory")],))
+
+    def register_view_machine_deferred(self, **kwargs):
+        kwargs.setdefault("applies_to", self.applies_to_machine)
+        return self.engine.register_action_deferred(
+            "viewMachine", self.namespace, [ActionGroupBasename.ADMIN], **kwargs
+        )
+
+    # register_action with a callable
+
+    def test_register_action_resolves_a_callable_at_once(self):
+        machine = self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        resolved_with = []
+
+        def applies_to(engine):
+            resolved_with.append(engine)
+            return self.applies_to_machine(engine)
+
+        action = self.engine.register_action(
+            "viewMachine", self.namespace, [ActionGroupBasename.ADMIN], applies_to=applies_to
+        )
+        self.assertEqual(resolved_with, [self.engine])
+        self.assertEqual(action.applies_to, AppliesTo(principals=(USER,), resources=(machine,)))
+
+    def test_register_action_re_register_with_the_same_callable(self):
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        first, second = (
+            self.engine.register_action(
+                "viewMachine", self.namespace, [ActionGroupBasename.ADMIN], applies_to=self.applies_to_machine
+            ) for _ in range(2)
+        )
+        self.assertIs(first, second)
+
+    def test_register_action_legacy_perm_on_rows_from_a_callable(self):
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        with self.assertRaises(ValueError) as cm:
+            self.engine.register_action(
+                "viewMachine", self.namespace, [ActionGroupBasename.ADMIN],
+                applies_to=self.applies_to_machine, legacy_perm="inventory.view_machine",
+            )
+        self.assertEqual(cm.exception.args[0],
+                         "Action 'viewMachine' takes another resource than System: it cannot have a legacy perm")
+
+    # register_action_deferred
+
+    def test_deferred_action_on_a_type_registered_later(self):
+        self.assertIsNone(self.register_view_machine_deferred(help_text="View a machine."))
+        with self.assertRaises(LookupError):
+            self.engine.get_action("viewMachine", self.namespace)
+        machine = self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.engine.close_registration()
+        action = self.engine.get_action("viewMachine", self.namespace)
+        self.assertEqual(action.applies_to.resources, (machine,))
+        self.assertEqual(action.help_text, "View a machine.")
+        self.assertEqual(
+            action.parents,
+            [self.engine.get_action_group(ActionGroupBasename.ADMIN, self.namespace),
+             self.engine.get_action_group(ActionGroupBasename.ADMIN)]
+        )
+        schema_action = self.engine.cedar_schema_json["Inventory"]["actions"]["viewMachine"]
+        self.assertEqual(schema_action["appliesTo"]["resourceTypes"], ["Inventory::Machine"])
+
+    def test_deferred_action_without_callable(self):
+        self.engine.register_action_deferred(
+            "createMachineTag", self.namespace, [ActionGroupBasename.ADMIN],
+            LEGACY_PERM_APPLIES_TO, legacy_perm="inventory.add_machinetag",
+        )
+        self.assertEqual(self.engine.legacy_perm_actions, {})
+        self.engine.close_registration()
+        self.assertEqual(self.engine.legacy_perm_actions,
+                         {"inventory.add_machinetag": self.engine.get_action("createMachineTag", self.namespace)})
+
+    def test_deferred_action_re_register_with_the_same_callable(self):
+        self.register_view_machine_deferred()
+        self.register_view_machine_deferred()
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.engine.close_registration()
+        self.assertEqual(list(self.engine.actions), [("viewMachine", "Inventory")])
+
+    def test_deferred_action_conflict_is_raised_at_close(self):
+        self.register_view_machine_deferred(help_text="View a machine.")
+        self.register_view_machine_deferred(help_text="Another text.")
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        with self.assertRaises(ActionRegistrationConflict):
+            self.engine.close_registration()
+        self.assertFalse(self.engine.registration_closed)
+
+    def test_callable_that_defers_another_action(self):
+        def applies_to(engine):
+            self.register_view_machine_deferred()
+            return LEGACY_PERM_APPLIES_TO
+
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.engine.register_action_deferred("yolo", self.namespace, [ActionGroupBasename.ADMIN], applies_to)
+        self.engine.close_registration()
+        self.assertEqual(list(self.engine.actions), [("yolo", "Inventory"), ("viewMachine", "Inventory")])
+
+    # close_registration
+
+    def test_register_action_after_close(self):
+        self.engine.close_registration()
+        with self.assertRaises(RegistrationStateError) as cm:
+            self.engine.register_action(
+                "createMachineTag", self.namespace, [ActionGroupBasename.ADMIN], LEGACY_PERM_APPLIES_TO
+            )
+        self.assertEqual(
+            cm.exception.args[0],
+            "Cannot register action 'createMachineTag' in namespace 'Inventory': the PBAC registration is closed. "
+            "Register it in the pbac module of its app."
+        )
+        self.assertEqual(self.engine.actions, {})
+        self.assertEqual(self.engine.action_groups, {})
+
+    def test_register_action_deferred_after_close(self):
+        self.engine.close_registration()
+        with self.assertRaises(RegistrationStateError):
+            self.register_view_machine_deferred()
+
+    def test_register_entity_type_after_close(self):
+        machine = self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.engine.close_registration()
+        self.assertIs(self.engine.register_entity_type(machine), machine)
+        with self.assertRaises(RegistrationStateError) as cm:
+            self.engine.register_entity_type(ResourceType("Tag", self.namespace))
+        self.assertEqual(
+            cm.exception.args[0],
+            "Cannot register entity type 'Inventory::Tag': the PBAC registration is closed. "
+            "Register it in the pbac module of its app."
+        )
+        self.assertNotIn(("Tag", "Inventory"), self.engine.entity_types)
+
+    def test_close_registration_twice(self):
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.register_view_machine_deferred()
+        self.engine.close_registration()
+        action = self.engine.get_action("viewMachine", self.namespace)
+        self.engine.close_registration()
+        self.assertIs(self.engine.get_action("viewMachine", self.namespace), action)
+
+    def test_cedar_schema_json_before_close(self):
+        with self.assertRaises(RegistrationStateError) as cm:
+            self.engine.cedar_schema_json
+        self.assertEqual(cm.exception.args[0],
+                         "Cannot build the Cedar schema: the PBAC registration is not closed.")
+        self.engine.register_entity_type(ResourceType("Machine", self.namespace))
+        self.engine.close_registration()
+        self.assertIn("Machine", self.engine.cedar_schema_json["Inventory"]["entityTypes"])
 
 
 class PBACEngineSingletonAppliesToTestCase(TestCase):

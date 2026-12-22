@@ -1,7 +1,7 @@
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, partial
 import logging
-from typing import Optional
+from typing import Callable, Optional, Union
 
 from django.apps.config import AppConfig
 from django.contrib.auth import get_permission_codename
@@ -106,6 +106,10 @@ class EntityTypeConflict(ValueError):
     pass
 
 
+class RegistrationStateError(RuntimeError):
+    pass
+
+
 class Engine:
     def __init__(self) -> None:
         self.namespaces = {}
@@ -114,6 +118,8 @@ class Engine:
         self.entity_types = {}
         self.module_legacy_perm_actions = {}
         self.legacy_perm_actions = {}
+        self.registration_closed = False
+        self._deferred_registrations = []
         # Two System entities, and each has one use. A legacy permission is decided on "any": it is the
         # stand-in for a resource that the decision does not know. A typed action is decided on "root": it
         # means that the object has no container, and no entity is its child.
@@ -124,6 +130,27 @@ class Engine:
         # register_entity_type explicitly.
         for et in (ROLE, USER, SERVICE_ACCOUNT, SYSTEM):
             self.register_entity_type(et)
+
+    # Registration
+
+    def _check_registration_is_open(self, description: str) -> None:
+        if self.registration_closed:
+            raise RegistrationStateError(
+                f"Cannot register {description}: the PBAC registration is closed. "
+                "Register it in the pbac module of its app."
+            )
+
+    def close_registration(self) -> None:
+        """Replay the deferred registrations, in the order of their calls, and refuse the later ones.
+
+        The schema is built once. A registration after that would be missing from it, and the
+        policies that name the new action or the new type could not be saved.
+        """
+        # a resolver can defer another registration: the loop also reads what is added to the list
+        for register in self._deferred_registrations:
+            register()
+        self._deferred_registrations.clear()
+        self.registration_closed = True
 
     # Entity types
 
@@ -148,6 +175,7 @@ class Engine:
         key = (et.name, et.namespace.id if et.namespace else None)
         existing = self.entity_types.get(key)
         if existing is None:
+            self._check_registration_is_open(f"entity type {et.qualified_name!r}")
             # added before the parents and the attributes, so that a loop between types stops
             self.entity_types[key] = et
             for parent in et.parents:
@@ -203,7 +231,7 @@ class Engine:
         id: str,
         namespace: Namespace,
         group_basenames: list[ActionGroupBasename],
-        applies_to: AppliesTo,
+        applies_to: Union[AppliesTo, Callable[["Engine"], AppliesTo]],
         legacy_perm: Optional[str] = None,
         help_text: str = "",
     ) -> Action:
@@ -212,7 +240,9 @@ class Engine:
         ``applies_to`` is required: every action must declare the principals,
         resources, and context shape it accepts, so the schema generator can
         emit a complete schema. Use LEGACY_PERM_APPLIES_TO for actions that
-        are only reachable via the legacy-perm path.
+        are only reachable via the legacy-perm path. It can be a callable that
+        takes the engine and returns the AppliesTo. It is called at once: see
+        register_action_deferred for the types that another app registers.
 
         ``legacy_perm`` is the optional Django-perm string (e.g.
         ``"monolith.sync_repository"``) that maps to this action via
@@ -232,8 +262,13 @@ class Engine:
         different help_text, or if ``legacy_perm`` is already mapped to a
         different action.
 
+        Raises RegistrationStateError after close_registration().
+
         Any EntityType referenced in ``applies_to`` is auto-registered.
         """
+        self._check_registration_is_open(f"action {id!r} in namespace {namespace.id!r}")
+        if callable(applies_to):
+            applies_to = applies_to(self)
         # A policy scoped to rows never matches System::"any", so a legacy perm on an action on rows would
         # change what its has_perm() calls mean, even if the action also takes System: a forbid on the rows
         # would not apply to has_perm(). Its callers need typed requests instead.
@@ -274,6 +309,28 @@ class Engine:
         # the context too: a type named only there is missing from the schema just the same
         self._register_attr_entity_types(applies_to.context or {})
         return action
+
+    def register_action_deferred(
+        self,
+        id: str,
+        namespace: Namespace,
+        group_basenames: list[ActionGroupBasename],
+        applies_to: Union[AppliesTo, Callable[["Engine"], AppliesTo]],
+        legacy_perm: Optional[str] = None,
+        help_text: str = "",
+    ) -> None:
+        """Call register_action with the same arguments when the registration closes.
+
+        For an action on resource types that other apps register: these apps can load after the app
+        of the action, so its ``applies_to`` is a callable that finds the types in the engine.
+
+        Returns nothing, because the action does not exist yet: use get_action() once the
+        registration is closed. The errors of register_action are raised by close_registration().
+        """
+        self._check_registration_is_open(f"action {id!r} in namespace {namespace.id!r}")
+        self._deferred_registrations.append(
+            partial(self.register_action, id, namespace, group_basenames, applies_to, legacy_perm, help_text)
+        )
 
     def get_action(self, id: str, namespace: Namespace) -> Action:
         """Look up a previously registered Action. Never mutates state."""
@@ -405,6 +462,8 @@ class Engine:
     # pbac.cedar for the rationale).
     @cached_property
     def cedar_schema_json(self):
+        if not self.registration_closed:
+            raise RegistrationStateError("Cannot build the Cedar schema: the PBAC registration is not closed.")
         return render_schema_json(build_schema_ir(self))
 
     def authorize_request(self, request: Request):

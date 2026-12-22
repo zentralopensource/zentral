@@ -141,6 +141,8 @@ LOGIN_REDIRECT_URL = '/'
 # add the zentral apps
 for app_name in zentral_settings.get('apps', []):
     INSTALLED_APPS.append(app_name)
+# must stay last: it closes the PBAC registration when all the other apps are ready
+INSTALLED_APPS.append("zentral.core.ready")
 
 MIDDLEWARE = [
     'base.middlewares.never_cache_middleware',
