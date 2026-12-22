@@ -7,6 +7,7 @@ import json
 from types import MappingProxyType
 
 from . import ast
+from .datetimes import DATETIME_EXAMPLES, read_datetime
 from .errors import ZQLCheckError
 from .parser import MAX_INT64, encode_key
 from .registry import FUNCTIONS, ORDERED_TYPES, Capability, Type
@@ -64,6 +65,8 @@ class CheckedQuery:
     field_values: Mapping[str, frozenset[str]]
     # Each row that the query reads is linked to one object or more of each set. No set: the query names none.
     linked_objects: tuple[frozenset[LinkedObject], ...]
+    # what the query probably gets wrong, and still runs
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +78,8 @@ class Value:
     literal: bool = False
     test: bool = False
     enumerable: bool = False
+    # the values of a field whose values the source lists
+    values: frozenset[str] | None = None
     paths: tuple[str, ...] = ()
     discloses: tuple[str, ...] = ()
 
@@ -263,6 +268,7 @@ class Checker:
         self.source = source
         self.reads = {}
         self.relative = False
+        self.warnings = {}
 
     def read(self, paths):
         for path in paths:
@@ -358,6 +364,7 @@ class Checker:
                     type=field.type,
                     many=many,
                     enumerable=field.values is not None or field.type is Type.BOOL,
+                    values=field.values,
                     paths=paths,
                     discloses=paths,
                 )
@@ -385,9 +392,29 @@ class Checker:
             raise ZQLCheckError(f"{describe(node)} is a {value.type}, not a test")
         return value
 
-    def check_pair(self, left_node, right_node, scope):
+    def check_datetime_literal(self, node):
+        if read_datetime(node.value) is None:
+            raise ZQLCheckError(
+                f"{describe(node)} is not a datetime: a datetime is written {DATETIME_EXAMPLES}, from 1900 to 2262"
+            )
+
+    def check_listed_value(self, node, value, literal):
+        # a field with a value that the source does not list has it in an old row, or the query has a typo
+        if value.values is not None and isinstance(literal, ast.String) and literal.value not in value.values:
+            hint = did_you_mean(literal.value, value.values)
+            self.warnings.setdefault(f"{describe(literal)} is not a known value of {describe(node)}{hint}")
+
+    def check_pair(self, left_node, right_node, scope, exact=False, ordered=True):
         left = self.check_operand(left_node, scope)
         right = self.check_operand(right_node, scope)
+        if left.literal and right.literal:
+            raise ZQLCheckError(
+                f"{describe(left_node)} and {describe(right_node)} are two literals: "
+                "a test reads a path, a column or a function"
+            )
+        if exact:
+            self.check_listed_value(left_node, left, right_node)
+            self.check_listed_value(right_node, right, left_node)
         if left.many and right.many:
             raise ZQLCheckError(
                 f"{describe(left_node)} and {describe(right_node)} both select several values: "
@@ -408,8 +435,10 @@ class Checker:
                 return other.type, value
         if left.type is right.type:
             return left.type, value
-        for operand, other in ((left, right), (right, left)):
+        for operand, other, other_node in ((left, right, right_node), (right, left, left_node)):
             if operand.type is Type.DATETIME and other.type is Type.STRING and other.literal:
+                if ordered:
+                    self.check_datetime_literal(other_node)
                 return Type.DATETIME, value
         raise ZQLCheckError(
             f"{describe(left_node)} is a {left.type} and {describe(right_node)} is a {right.type}"
@@ -417,14 +446,21 @@ class Checker:
 
     def check_in(self, node, scope):
         left = self.check_operand(node.left, scope)
+        if left.literal:
+            raise ZQLCheckError(f"{describe(node.left)} is a literal: `in` tests a path, a column or a function")
         types = set()
         for item in node.items:
             types.add(self.check_value(item, scope).type)
         if len(types) > 1:
             raise ZQLCheckError(f"the values of a list have one type, and not {type_words(types, 'and')}")
         item_type = types.pop()
-        if left.type not in (None, item_type) and (left.type, item_type) != (Type.DATETIME, Type.STRING):
+        if (left.type, item_type) == (Type.DATETIME, Type.STRING):
+            for item in node.items:
+                self.check_datetime_literal(item)
+        elif left.type not in (None, item_type):
             raise ZQLCheckError(f"{describe(node.left)} is a {left.type} and the list has {item_type}s")
+        for item in node.items:
+            self.check_listed_value(node.left, left, item)
         return Value(type=Type.BOOL, test=True, enumerable=True, paths=left.paths, discloses=left.discloses)
 
     def check_linked(self, node, scope):
@@ -493,6 +529,13 @@ class Checker:
         value_type = function.returns
         if value_type is None:
             types = {value.type for value in values if value.type is not None}
+            if types == {Type.DATETIME, Type.STRING}:
+                # a string literal is a datetime beside a datetime, as it is in a comparison
+                strings = [(arg, value) for arg, value in zip(node.args, values) if value.type is Type.STRING]
+                if all(value.literal for _, value in strings):
+                    for arg, _ in strings:
+                        self.check_datetime_literal(arg)
+                    types = {Type.DATETIME}
             if len(types) > 1:
                 raise ZQLCheckError(f"the arguments of {name} have one type, and not {type_words(types, 'and')}")
             value_type = types.pop() if types else None
@@ -537,14 +580,14 @@ class Checker:
                     raise ZQLCheckError(f"`{operator}` takes a datetime, and {describe(left)} is a {value.type}")
                 return Value(type=Type.DATETIME, many=value.many, paths=value.paths, discloses=value.discloses)
             case ast.Comparison(left=left, operator=operator, right=right):
-                value_type, value = self.check_pair(left, right, scope)
+                value_type, value = self.check_pair(left, right, scope, exact=operator is ast.ComparisonOperator.EQ)
                 if operator is not ast.ComparisonOperator.EQ and value_type not in ORDERED_TYPES:
                     raise ZQLCheckError(
                         f"`{operator}` orders datetimes, numbers and strings, and not {value_type}s"
                     )
                 return value
             case ast.StringTest(left=left, operator=operator, right=right):
-                value_type, value = self.check_pair(left, right, scope)
+                value_type, value = self.check_pair(left, right, scope, ordered=False)
                 if value_type is not Type.STRING:
                     raise ZQLCheckError(f"`{operator}` takes two strings, and not a {value_type}")
                 return value
@@ -749,6 +792,7 @@ class Checker:
             has_relative_time=self.relative,
             field_values=MappingProxyType(field_values),
             linked_objects=merge(*(get_linked_object_sets(test, fields) for test in tests)),
+            warnings=tuple(self.warnings),
         )
 
 

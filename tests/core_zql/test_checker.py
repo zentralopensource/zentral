@@ -8,11 +8,15 @@ from .test_grammar import ACCEPTED_QUERIES
 from .utils import EVENT_TYPES, EVENTS, MACHINES, SOURCES, check_text
 
 
-EVENT_KEYS = ("created_at", "id", "index", "type", "namespace", "tags", "serial_number",
-              "request", "machine", "probes", "payload")
+EVENT_KEYS = ("created_at", "id", "index", "type", "namespace", "tags", "routing_key", "serial_number", "observer",
+              "request", "machine", "probes", "incident_updates", "payload")
 
 BOOL, DATETIME, NUMBER, STRING = Type.BOOL, Type.DATETIME, Type.NUMBER, Type.STRING
 KEY, MEASURE = Role.GROUP_KEY, Role.MEASURE
+
+DATETIME_FORM = (
+    'a datetime is written "2026-12-01", "2026-12-01 10:30" or "2026-12-01T10:30:00Z", from 1900 to 2262'
+)
 
 HEARTBEATS = (
     'events | where tags[] == "heartbeat" and type in ("mdm_request", "osquery_request")'
@@ -148,8 +152,18 @@ RECORDS = (
     'events | where machine.tags[where name == "x" and id == 5] is not null',
     'events | where machine.tags[where name == "x" and id == 5].name startswith "x" and machine.tags is not null',
     'events | where machine is null or tags is not null or payload is null or request.geo.city_name is null',
-    'events | where tags[] == "heartbeat" and tags[0] contains "heart" and probes[].id == 12 and probes[0].x == 1',
-    'events | where probes[where id == 12 and name startswith "a" and tags[where x == 1] is not null] is not null',
+    'events | where tags[] == "heartbeat" and tags[0] contains "heart" and probes[].pk == 12'
+    ' and probes[0].name == "x"',
+    'events | where probes[where pk == 12 and name startswith "a"] is not null and observer.hostname == "x"',
+    'events | where payload.list[where id == 12 and tags[where x == 1] is not null] is not null and routing_key == 1',
+    'events | where incident_updates[where severity > 100].incident_type == "munki_reinstall"'
+    ' and incident_updates[].key.munki_pkginfo_name == "Firefox"',
+    'events | where machine.osquery.principal_user.id > 5 and machine.`workspace-one`.principal_user.unique_id == "x"',
+    'events | where request.method == "POST" and request.view startswith "mdm" and request.user.id == 1'
+    ' and request.user.session.mfa_authenticated and not request.user.session.token_authenticated'
+    ' and request.user.session.realm.pk == "x" and request.user.session.expiry_age > 3600',
+    'events | where datetime(request.user.session.token.expiry) > now() - 1d'
+    ' and request.user.session.token.expiry == "2026-12-01T10:00:00"',
     'events | where payload.list[] == "a" and payload.list[] == "b" and payload.list[where k == "a"].v == 1',
     'events | where request.user_agent contains "santactl" and not request.ip endswith ".1"',
     'events | where request.user.is_superuser and not request.user.is_superuser or request.user.is_superuser == true',
@@ -165,12 +179,14 @@ RECORDS = (
     'events | where dateTrunc(created_at, 1m) < now() and dateTrunc(created_at, 1h) < now()',
     'events | where payload.n == 4 and payload.n > 0.5 and payload.s == "4" and payload.b == true and 4 == payload.n',
     'events | where number(payload.n) > index and string(payload.a) == string(payload.b) and string(index) == id',
-    'events | where payload.x in (1, 2) and payload.y not in (true) and type in ("a") and index in (1, 2.5)',
+    'events | where payload.x in (1, 2) and payload.y not in (true) and type in ("santa_event") and index in (1, 2.5)',
     'events | where payload.x[] in ("a") and payload.x[0][1].y[] > 3 and number(payload.x[]) > 3',
     'events | where type < "m" and id >= namespace and index <= 3 and type startswith namespace',
     'events | where (payload.a is null) == true and (payload.a == 1) == (payload.b == 2)',
     'events | where (payload.a == 1) == payload.b in (1) and not not payload.a == 1',
-    'events | where 1 == 1 and "a" < "b" and now() > "2026-01-01"',
+    'events | where now() > "2026-01-01" and created_at < "2026-12-31 23:59:59.999999999+01:00"',
+    'events | where coalesce(datetime(payload.t), "2026-01-01") > now()'
+    ' and coalesce("2026-01-01T00:00Z", created_at, datetime(payload.t)) < "2027-01-01"',
     'events | sort created_at desc, type, index, number(payload.n) desc, string(payload.s), datetime(payload.t)',
     'events | sort created_at | limit 5 | sort type | limit 2 | where type == "santa_event"',
     'events | limit 1 | limit 2 | sort created_at',
@@ -299,8 +315,46 @@ REFUSED = (
     ('events | stats countDistinct() as n', '`countDistinct()` takes 1 argument, and not 0'),
     ('events | where coalesce(type, 4) == "x"',
      'the arguments of `coalesce()` have one type, and not a number and a string'),
-    ('events | where coalesce(datetime(payload.t), "2026-01-01") > now()',
+    ('events | where coalesce(datetime(payload.t), string(payload.s)) > now()',
      'the arguments of `coalesce()` have one type, and not a datetime and a string'),
+    ('events | where coalesce(datetime(payload.t), "2026-01-01", type) > now()',
+     'the arguments of `coalesce()` have one type, and not a datetime and a string'),
+    ('events | where coalesce(datetime(payload.t), "tomorrow") > now()',
+     '"tomorrow" is not a datetime: ' + DATETIME_FORM),
+    # a datetime in a query
+    ('events | where created_at > "banana"', '"banana" is not a datetime: ' + DATETIME_FORM),
+    ('events | where "2026-12-01T25:00" < created_at', '"2026-12-01T25:00" is not a datetime: ' + DATETIME_FORM),
+    ('events | where created_at != "2026-02-30"', '"2026-02-30" is not a datetime: ' + DATETIME_FORM),
+    ('events | where created_at > "3000-01-01"', '"3000-01-01" is not a datetime: ' + DATETIME_FORM),
+    ('events | where datetime(payload.t) == "01/12/2026"', '"01/12/2026" is not a datetime: ' + DATETIME_FORM),
+    ('events | where created_at in ("2026-12-01", "Dec 1 2026")',
+     '"Dec 1 2026" is not a datetime: ' + DATETIME_FORM),
+    ('events | where created_at + 1d > ""', '"" is not a datetime: ' + DATETIME_FORM),
+    ('events | stats max(created_at) as last by serial_number | where last > "yesterday"',
+     '"yesterday" is not a datetime: ' + DATETIME_FORM),
+    ('events | stats count() by dateTrunc(created_at, 1d) as day | where day in ("2026-12-01", "1764547200")',
+     '"1764547200" is not a datetime: ' + DATETIME_FORM),
+    # two literals
+    ('events | where 1 == 1', '1 and 1 are two literals: a test reads a path, a column or a function'),
+    ('events | where "a" < "b"', '"a" and "b" are two literals: a test reads a path, a column or a function'),
+    ('events | where "a" startswith "a"', '"a" and "a" are two literals: a test reads a path, a column or a function'),
+    ('events | where true != false', 'true and false are two literals: a test reads a path, a column or a function'),
+    ('events | where type == "x" or 1 > "a"',
+     '1 and "a" are two literals: a test reads a path, a column or a function'),
+    ('events | where "a" in ("a", "b")', '"a" is a literal: `in` tests a path, a column or a function'),
+    ('events | where 4 not in (4)', '4 is a literal: `in` tests a path, a column or a function'),
+    # the metadata
+    ('events | where machine.osquery.nam == "x"',
+     'unknown field "machine.osquery.nam", did you mean "machine.osquery.name"?'),
+    ('events | where machine.platfrom == "MACOS"',
+     '`machine.platfrom` is an object: a longer path selects one of its values'),
+    ('events | where probes[].id == 12', 'unknown field "probes[].id"'),
+    ('events | where probes[where id == 12] is not null', 'unknown field "probes[].id"'),
+    ('events | where request.user.session.token.expiry > now()',
+     '`request.user.session.token.expiry` has no type: datetime(), number() or string() say how to read it'),
+    ('events | where request.user.session.token_authenticated == "true"',
+     '`request.user.session.token_authenticated` is a bool and "true" is a string'),
+    ('events | where objects.santa_configuration[] == "18"', 'unknown field "objects", did you mean "probes"?'),
     ('events | where coalesce(payload.a[], "x") == "x"',
      '`coalesce()` takes one value for each argument, and `payload.a[]` selects several'),
     ('events | where coalesce(type, machine.tags[].name) == "x"',
@@ -536,8 +590,8 @@ READ = (
     ('events | where type == "x" | keep payload, type', ("type", "payload")),
     ('events | where payload.a == 1', ("payload.a",) + EVENT_KEYS),
     ('events | where type == "x" | paths by request.user.username',
-     ("type", "request.user.username", "created_at", "id", "index", "namespace", "tags", "serial_number",
-      "request", "machine", "probes", "payload")),
+     ("type", "request.user.username", "created_at", "id", "index", "namespace", "tags", "routing_key",
+      "serial_number", "observer", "request", "machine", "probes", "incident_updates", "payload")),
 )
 
 SANTA = frozenset(("santa_event", "santa_postflight", "santa_preflight"))
@@ -576,7 +630,7 @@ NARROWED = (
     ('events | where string(type) == "santa_event"', EVENT_TYPES),
     ('events | where "santa_event" startswith type', EVENT_TYPES),
     ('events | where machine.type == "santa_event"', EVENT_TYPES),
-    ('events | where probes[where type == "santa_event"] is not null', EVENT_TYPES),
+    ('events | where payload.list[where type == "santa_event"] is not null', EVENT_TYPES),
     ('events | where (type == "santa_event") == true', EVENT_TYPES),
     ('events | where type startswith "santa_" | sort created_at | keep type | where type == "santa_event"',
      {"santa_event"}),
@@ -646,6 +700,29 @@ LINKED = (
      ({MACHINE_A},)),
 )
 
+# a query, and what it probably gets wrong
+WARNED = (
+    ('events | where type == "santa_evnt"',
+     ('"santa_evnt" is not a known value of `type`, did you mean "santa_event"?',)),
+    ('events | where "MDM_Request" == type',
+     ('"MDM_Request" is not a known value of `type`, did you mean "mdm_request"?',)),
+    ('events | where type != "old_module_event"', ('"old_module_event" is not a known value of `type`',)),
+    ('events | where type in ("santa_event", "mdm_reqest", "x")',
+     ('"mdm_reqest" is not a known value of `type`, did you mean "mdm_request"?',
+      '"x" is not a known value of `type`')),
+    ('events | where type not in ("x") | stats count() where type == "x" as n, count() where type == "" as m',
+     ('"x" is not a known value of `type`', '"" is not a known value of `type`')),
+    ('events | stats count() by (type == "santa_evnt") as santa | sort count',
+     ('"santa_evnt" is not a known value of `type`, did you mean "santa_event"?',)),
+    # what is not the test of a value of the list
+    ('events | where type == "santa_event" and type in ("mdm_request", "zentral_audit")', ()),
+    ('events | where type startswith "nosuch" or type < "nosuch" or type contains "nosuch"', ()),
+    ('events | where type == namespace and namespace == "nosuch" and payload.type == "nosuch"', ()),
+    ('events | where machine.type == "nosuch" and string(type) == "nosuch"', ()),
+    ('events | stats count() by type | where type == "nosuch"', ()),
+    ('events | where type == 4 or true', None),
+)
+
 RELATIVE = (
     'events | where created_at > now() - 7d',
     'events | where datetime(payload.t) <= now()',
@@ -653,7 +730,7 @@ RELATIVE = (
     'events | stats count() where created_at > now() - 1d as n',
     'events | stats count() by (created_at > now() - 1d) as recent',
     'events | stats max(created_at) as last by serial_number | where last < now() - 30d',
-    'events | where probes[where name == "x" and id == 5 or datetime(created_at) > now()] is not null',
+    'events | where payload.list[where name == "x" and id == 5 or datetime(created_at) > now()] is not null',
     'events | paths by dateTrunc(coalesce(datetime(payload.t), now()), 1d) as day',
 )
 
@@ -725,7 +802,8 @@ class ZQLCheckerTestCase(SimpleTestCase):
         self.assertEqual(
             [(column.name, column.type) for column in output.columns],
             [("created_at", DATETIME), ("id", STRING), ("index", NUMBER), ("type", STRING), ("namespace", STRING),
-             ("tags", None), ("serial_number", STRING), ("request", None), ("machine", None), ("probes", None),
+             ("tags", None), ("routing_key", None), ("serial_number", STRING), ("observer", None), ("request", None),
+             ("machine", None), ("probes", None), ("incident_updates", None),
              ("payload", None)],
         )
         for column in output.columns:
@@ -858,6 +936,20 @@ class ZQLCheckerTestCase(SimpleTestCase):
 
         self.assertEqual(len(check_text(get_text(4)).linked_objects), 16)
         self.assertEqual(check_text(get_text(5)).linked_objects, ())
+
+    def test_warnings(self):
+        for text, warnings in WARNED:
+            with self.subTest(query=text):
+                if warnings is None:
+                    with self.assertRaises(ZQLCheckError):
+                        check_text(text)
+                else:
+                    self.assertEqual(check_text(text).warnings, warnings)
+
+    def test_no_warning(self):
+        for text in RECORDS:
+            with self.subTest(query=text):
+                self.assertEqual(check_text(text).warnings, ())
 
     def test_has_relative_time(self):
         for text in RELATIVE:
