@@ -6,7 +6,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 from zentral.core.zql import ast
 from zentral.core.zql.errors import ZQLError, ZQLSyntaxError
-from zentral.core.zql.parser import GRAMMAR_PATH, MAX_DEPTH, encode_key, encode_path, parse
+from zentral.core.zql.parser import GRAMMAR_PATH, MAX_DEPTH, MAX_LENGTH, encode_key, encode_path, parse
 from .test_grammar import ACCEPTED_QUERIES, REJECTED_QUERIES
 
 
@@ -256,6 +256,42 @@ class ZQLParserTestCase(SimpleTestCase):
             with self.subTest(query=query[:40]):
                 self.assert_syntax_error(query, message, 1, column, column - 1)
 
+    # the length of a query
+
+    def test_max_length(self):
+        self.assertEqual(MAX_LENGTH, 65536)
+        query = 'events | where serial_number == "é"'
+        # everything counts, a space and a comment included, and a character is one, whatever its bytes
+        for name, build_query in (
+            ("string", lambda n: query.replace("é", "é" * (n + 1))),
+            ("spaces", lambda n: query + " " * n),
+            ("comment", lambda n: query + "//" + "a" * (n - 2)),
+        ):
+            with self.subTest(name=name):
+                longest = build_query(MAX_LENGTH - len(query))
+                self.assertEqual(len(longest), MAX_LENGTH)
+                self.assertIsInstance(parse(longest), ast.Query)
+                self.assert_syntax_error(build_query(MAX_LENGTH - len(query) + 1),
+                                         "longer than 65536 characters", 1, MAX_LENGTH + 1, MAX_LENGTH)
+
+    def test_max_length_error(self):
+        # the place is the first character past the limit
+        self.assert_syntax_error("events\n| where a == 1\n" + " " * MAX_LENGTH + "\n| limit 1",
+                                 "longer than 65536 characters", 3, MAX_LENGTH - 22 + 1, MAX_LENGTH)
+        self.assert_syntax_error("\n" * (MAX_LENGTH + 10),
+                                 "longer than 65536 characters", MAX_LENGTH + 1, 1, MAX_LENGTH)
+
+    def test_max_length_comes_before_the_grammar(self):
+        with patch("zentral.core.zql.parser.get_lark_parser") as get_lark_parser:
+            self.assert_syntax_error("|" * (MAX_LENGTH + 1),
+                                     "longer than 65536 characters", 1, MAX_LENGTH + 1, MAX_LENGTH)
+        get_lark_parser.assert_not_called()
+
+    def test_a_list_of_thousands_of_serial_numbers(self):
+        serial_numbers = tuple(f"C02{i:09d}" for i in range(4000))
+        test = self.parse_where("serial_number in ({})".format(", ".join(f'"{s}"' for s in serial_numbers)))
+        self.assertEqual(tuple(item.value for item in test.items), serial_numbers)
+
     # the depth of a query
 
     def test_depth_is_the_depth_of_the_ast(self):
@@ -423,12 +459,12 @@ class ZQLParserTestCase(SimpleTestCase):
     def test_long_chains(self):
         for operator, node_type in (("or", ast.Or), ("and", ast.And)):
             with self.subTest(operator=operator):
-                tests = (f"linked(Santa::Configuration, {i})" for i in range(5000))
+                tests = (f"linked(Santa::Configuration, {i})" for i in range(1500))
                 test = self.parse_where(f" {operator} ".join(tests))
                 self.assertIs(type(test), node_type)
                 self.assertEqual(
                     test.operands,
-                    tuple(ast.Linked(ast.EntityType("Santa::Configuration"), (ast.Number(i),)) for i in range(5000))
+                    tuple(ast.Linked(ast.EntityType("Santa::Configuration"), (ast.Number(i),)) for i in range(1500))
                 )
                 self.assertEqual(hash(test), hash(node_type(test.operands)))
 

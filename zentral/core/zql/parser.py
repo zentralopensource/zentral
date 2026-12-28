@@ -22,6 +22,9 @@ MEMBER_KEY_RE = re.compile(r"[A-Za-z0-9_]+")
 QUOTED_KEY_RE = re.compile(r"\\.|`")
 QUOTED_KEY_SPELLINGS = {'\\"': '"', "`": "\\`"}
 
+# Some queries take a time and a memory that grow much faster than their length, in the parser and in what reads the
+# syntax tree. This limit bounds them all, and it leaves room for a list of thousands of values.
+MAX_LENGTH = 64 * 1024
 MAX_DEPTH = 32
 CHAIN_RULES = frozenset(("and_", "or_"))
 # the rules of a negated operator, which give a Not and the node of the test
@@ -43,6 +46,10 @@ MAX_INTEGER_LENGTH = len(str(MIN_INT64))
 
 def token_error(message, token):
     return ZQLSyntaxError(message, token.line, token.column, token.start_pos)
+
+
+def offset_error(message, text, offset):
+    return ZQLSyntaxError(message, text.count("\n", 0, offset) + 1, offset - text.rfind("\n", 0, offset), offset)
 
 
 def get_integer(text, minimum, maximum):
@@ -341,12 +348,13 @@ def build_syntax_error(text, error):
         found = error.token
     if not found:
         # lark gives the position of the last token for the end of the text
-        offset = len(text)
-        return ZQLSyntaxError("unexpected end of query", text.count("\n") + 1, offset - text.rfind("\n"), offset)
+        return offset_error("unexpected end of query", text, len(text))
     return ZQLSyntaxError(f"unexpected {str(found)!r}", error.line, error.column, error.pos_in_stream)
 
 
 def parse(text):
+    if len(text) > MAX_LENGTH:
+        raise offset_error(f"longer than {MAX_LENGTH} characters", text, MAX_LENGTH)
     try:
         tree = get_lark_parser().parse(text)
         prepare_tree(tree)
