@@ -204,8 +204,11 @@ class DevicesAPNSWorker(BaseAPNSWorker):
         # no pending notification
         "    OR ed.last_seen_at > ed.last_notified_at"
         # first connect not done, at least 30 seconds since last notification
-        "    OR (ed.last_seen_at IS NULL AND ed.last_notified_at "
-        "        < NOW() - interval '1 seconds' * %(enroll_retry_delay)s)"
+        # … and a tenth of the time the target was already silent, to notify less and less often
+        # … updated_at and not created_at, because a new enrollment can reuse an old record
+        "    OR (ed.last_seen_at IS NULL"
+        "        AND ed.last_notified_at < NOW() - interval '1 seconds' * %(enroll_retry_delay)s"
+        "        AND ed.last_notified_at < NOW() - (ed.last_notified_at - ed.updated_at) / 10)"
         # at least 1 day since last notification
         "    OR ed.last_notified_at < NOW() - interval '1 seconds' * %(retry_delay)s"
         "  )"
@@ -286,8 +289,11 @@ class UsersAPNSWorker(BaseAPNSWorker):
         # no pending notification
         "    OR eu.last_seen_at > eu.last_notified_at"
         # first connect not done, at least 30 seconds since last notification
-        "    OR (eu.last_seen_at IS NULL AND eu.last_notified_at "
-        "        < NOW() - interval '1 seconds' * %(enroll_retry_delay)s)"
+        # … and a tenth of the time the target was already silent, to notify less and less often
+        # … updated_at and not created_at, because a new enrollment can reuse an old record
+        "    OR (eu.last_seen_at IS NULL"
+        "        AND eu.last_notified_at < NOW() - interval '1 seconds' * %(enroll_retry_delay)s"
+        "        AND eu.last_notified_at < NOW() - (eu.last_notified_at - eu.updated_at) / 10)"
         # at least 1 day since last notification
         "    OR eu.last_notified_at < NOW() - interval '1 seconds' * %(retry_delay)s"
         "  )"

@@ -814,6 +814,8 @@ An MDM token update that has no `UserShortName` does not give a 500 anymore. App
 
 A new MDM enrollment of a known device keeps its DEP enrollment, user enrollment, user approved enrollment and supervised attributes now. The purge of the previous enrollment set them to null, until the device acknowledged the device information and the security info commands of the new enrollment.
 
+Zentral sends fewer and fewer notifications to an MDM device or user that never connected after its enrollment, and one a day at the end. Before, it sent one every 30 seconds, without an end. The first five minutes after the enrollment do not change.
+
 The MDM software update enforcement API rejects a null delay in days or local time when a maximum target OS version is set. A latest enforcement needs both fields to calculate the target date of its declaration. If you omit them, the defaults of 14 days and 09:30 apply, as before.
 
 A DEP enrollment with a maximum required OS version does not ask a device to install an update at or above that version anymore. Zentral read the maximum only to decide to look for an update, then asked the device to install the most recent update available for it. It selects the most recent update below the maximum now, as the enrollment page shows.

@@ -7,6 +7,7 @@ from zentral.contrib.inventory.models import MetaBusinessUnit
 from zentral.contrib.mdm.events import MDMDeviceNotificationEvent
 from zentral.contrib.mdm.workers import get_workers, DevicesAPNSWorker, UsersAPNSWorker
 from zentral.core.exceptions import ImproperlyConfigured
+from zentral.utils.time import naive_utcnow
 from .utils import force_dep_enrollment_session, force_enrolled_user, force_push_certificate
 
 
@@ -283,6 +284,54 @@ class MDMWorkersTestCase(TestCase):
         workers = list(get_workers())
         self.assertIsInstance(workers[0], DevicesAPNSWorker)
         self.assertIsInstance(workers[1], UsersAPNSWorker)
+
+    # never connected
+
+    def _acquired_after(self, worker, target, silent_for, last_notified_ago):
+        # silent_for: age of the last change of the record when the last notification was sent
+        last_notified_at = naive_utcnow() - last_notified_ago
+        type(target).objects.filter(pk=target.pk).update(
+            created_at=last_notified_at - timedelta(days=365),
+            updated_at=last_notified_at - silent_for,
+            last_notified_at=last_notified_at,
+            notification_queued_at=None,
+        )
+        return [t[0] for t in worker.acquire_next_targets()] == [target.pk]
+
+    def _test_never_connected_backoff(self, worker, target):
+        self.assertIsNone(target.last_seen_at)
+        for silent_for, last_notified_ago, acquired in (
+            # recent enrollment: 30 seconds
+            (timedelta(minutes=4), timedelta(seconds=25), False),
+            (timedelta(minutes=4), timedelta(minutes=2), True),
+            # a tenth of the silence
+            (timedelta(hours=1), timedelta(minutes=5), False),
+            (timedelta(hours=1), timedelta(minutes=10), True),
+            # one day at most
+            (timedelta(days=300), timedelta(hours=23), False),
+            (timedelta(days=300), timedelta(hours=25), True),
+        ):
+            with self.subTest(silent_for=silent_for, last_notified_ago=last_notified_ago):
+                self.assertEqual(self._acquired_after(worker, target, silent_for, last_notified_ago), acquired)
+
+    def test_devices_apns_worker_never_connected_backoff(self):
+        session, _, _ = force_dep_enrollment_session(
+            self.mbu, authenticated=True, completed=True, push_certificate=self.push_certificate
+        )
+        self._test_never_connected_backoff(DevicesAPNSWorker(), session.enrolled_device)
+
+    def test_devices_apns_worker_never_connected_blocked_backoff(self):
+        session, _, _ = force_dep_enrollment_session(
+            self.mbu, authenticated=True, completed=True, push_certificate=self.push_certificate
+        )
+        session.enrolled_device.block()
+        self._test_never_connected_backoff(DevicesAPNSWorker(), session.enrolled_device)
+
+    def test_users_apns_worker_never_connected_backoff(self):
+        session, _, _ = force_dep_enrollment_session(
+            self.mbu, authenticated=True, completed=True, push_certificate=self.push_certificate
+        )
+        self._test_never_connected_backoff(UsersAPNSWorker(), force_enrolled_user(session.enrolled_device))
 
     # device
 
