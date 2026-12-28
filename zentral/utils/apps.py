@@ -38,10 +38,13 @@ class ZentralAppConfig(AppConfig):
         self.register_legacy_perms()
 
     def _import_submodule(self, submodule_name):
+        module_name = f"{self.name}.{submodule_name}"
         try:
-            submodule = import_module(f"{self.name}.{submodule_name}")
-        except ModuleNotFoundError:
-            pass
+            submodule = import_module(module_name)
+        except ModuleNotFoundError as e:
+            # the submodules are optional, but not what an existing submodule imports
+            if e.name != module_name:
+                raise
         else:
             logger.debug("App %s: %s submodule imported", self.name, submodule_name)
             setattr(self, f"{submodule_name}_module", submodule)

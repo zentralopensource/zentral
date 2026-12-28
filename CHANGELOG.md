@@ -51,6 +51,8 @@ The ZQL reference is a new page of the development documentation. It describes t
 
 `zentral.core.events` is a Zentral app now, enabled in every deployment like the other core apps. No configuration change is necessary.
 
+Zentral does not start when the `events`, `incidents`, `compliance_checks`, `provisioning` or `pbac` module of an app imports a Python module that is missing. Before, it started without this part of the app, and without an error.
+
 
 #### Documentation
 
