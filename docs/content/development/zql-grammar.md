@@ -16,6 +16,8 @@ events
 
 This page publishes the grammar of the language. No Zentral endpoint runs ZQL queries yet: the grammar is the first part, and the parts that check, authorize and run a query follow it.
 
+The [ZQL reference](zql-reference.md) describes each stage, aggregate, function and operator of the language, with its syntax and examples.
+
 The grammar is the file `zentral/core/zql/grammar.lark`. It is a [Lark](https://lark-parser.readthedocs.io/) grammar, and Zentral parses with it: the specification and the parser are the same file. The grammar at the end of this page is a copy of the file. The Docs workflow of the repository compares the copy with the file, and fails if they are different. The documentation build does not compare them.
 
 ## Read the grammar
