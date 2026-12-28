@@ -105,6 +105,8 @@ Zentral keeps the DDM status reports of the enrolled devices and users on iOS, i
 
 The enrolled device page shows the date of the latest DDM status report that Zentral keeps, and if it is a full report. When it is not a full report, the page shows the date of the latest full report, or that Zentral keeps no full report for the device.
 
+Zentral uses the Apple device management schema of the 27.3 release now. The `com.apple.configuration.account.settings` and `com.apple.configuration.battery.settings` declarations are available. The `RemoteTutorial` and `SiriMic` Setup Assistant panes of tvOS 27.3 can be skipped in an Automated Device Enrollment profile.
+
 
 #### Monolith
 
@@ -414,6 +416,11 @@ A realm group that has a realm group mapping, a role mapping or a child group ca
 #### 🧨 A `PUT` on a software update enforcement must carry every attribute
 
 A `PUT` on `/api/mdm/software_update_enforcements/<id>/` that omits an attribute gets a 400 now, with "This field is required." for each missing one. Before, an omitted optional attribute, such as `tags`, `delay_days` or `local_time`, kept its stored value. The new `min_device_os_version` and `max_device_os_version` attributes are required too, so a Terraform provider or a goztl that predates them cannot update an enforcement anymore. Upgrade the Terraform provider first, to `0.1.85` or later, then Zentral: the provider sends the two attributes to an older Zentral, which ignores them.
+
+
+#### 🧨 The `UnlockWithWatch` Setup Assistant pane is removed
+
+Apple removed the `UnlockWithWatch` skip key from its documentation, because it never shipped. The API refuses an Automated Device Enrollment profile with `UnlockWithWatch` in `skip_setup_items` with a 400 now. Remove it from your Terraform configuration and from your API requests before the upgrade. The console removes it from an existing profile when you save the profile.
 
 
 #### 🧨 The mass tagging API has its own PBAC action, and uses existing tags only

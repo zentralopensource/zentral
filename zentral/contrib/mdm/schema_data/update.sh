@@ -1,5 +1,5 @@
 #!/bin/bash
-GIT_REF="09f249a06e7e3289930bf6d05f38fb562f748ebf"
+GIT_REF="4247d8083a5d86f9e10df303ba5f60d7e5f48f3c"
 
 set -e
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
