@@ -8,12 +8,11 @@ from django.http import JsonResponse
 from django.utils.crypto import get_random_string
 from django.views.generic import View
 
-from zentral.contrib.inventory.events import post_machine_snapshot_raw_event
+from zentral.contrib.inventory.events import post_machine_conflict_event, post_machine_snapshot_raw_event
 from zentral.contrib.inventory.exceptions import EnrollmentSecretVerificationFailed
 from zentral.contrib.inventory.models import MetaMachine
 from zentral.contrib.inventory.public_views import BaseEnrollmentInfoView, EnrollmentSecretAuthentication
 from zentral.contrib.inventory.utils import add_machine_tags, verify_enrollment_secret
-from zentral.core.events.base import post_machine_conflict_event
 from zentral.utils.api_views import APIAuthError, JSONPostAPIView
 from zentral.utils.http import user_agent_and_ip_address_from_request
 from zentral.utils.json import remove_null_character

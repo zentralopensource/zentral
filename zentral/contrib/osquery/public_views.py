@@ -10,7 +10,7 @@ from django.http import Http404, JsonResponse
 from django.utils.crypto import get_random_string
 from django.views.generic import View
 
-from zentral.contrib.inventory.events import post_machine_snapshot_raw_event
+from zentral.contrib.inventory.events import post_machine_conflict_event, post_machine_snapshot_raw_event
 from zentral.contrib.inventory.exceptions import EnrollmentSecretVerificationFailed
 from zentral.contrib.inventory.models import MachineSnapshot, MetaMachine
 from zentral.contrib.inventory.utils import (
@@ -39,7 +39,6 @@ from zentral.contrib.osquery.models import (
 )
 from zentral.contrib.osquery.tags import TagUpdateAggregator
 from zentral.contrib.osquery.tasks import build_file_carving_session_archive
-from zentral.core.events.base import post_machine_conflict_event
 from zentral.utils.http import (Compression, RequestBodyError, read_request_body,
                                 user_agent_and_ip_address_from_request)
 from zentral.utils.json import remove_null_character

@@ -191,6 +191,28 @@ class MachineTagEvent(BaseEvent):
 register_event_type(MachineTagEvent)
 
 
+# machine conflict
+# When the machine posting the data is not the machine which is configured
+
+
+class MachineConflictEvent(BaseEvent):
+    event_type = "zentral_machine_conflict"
+    tags = ["zentral"]
+
+
+register_event_type(MachineConflictEvent)
+
+
+def post_machine_conflict_event(request, module, reported_serial_number, enrollment_serial_number, machine_info):
+    metadata = EventMetadata(machine_serial_number=reported_serial_number,
+                             request=EventRequest.build_from_request(request))
+    payload = {"module": module,
+               "reported_machine_info": machine_info,
+               "enrollment_serial_number": enrollment_serial_number}
+    event = MachineConflictEvent(metadata, payload)
+    event.post()
+
+
 # cleanup
 
 
