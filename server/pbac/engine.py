@@ -343,12 +343,12 @@ class Engine:
 
     # legacy perms
 
-    def _get_app_config_namespace(self, app_config: AppConfig) -> Namespace:
+    def get_app_config_namespace(self, app_config: AppConfig) -> Namespace:
         namespace_id = getattr(app_config, "pbac_namespace_id", app_config.name.split(".")[-1].title())
         return self.get_namespace(namespace_id)
 
     def _register_module_legacy_perm_action(self, app_config: AppConfig) -> None:
-        namespace = self._get_app_config_namespace(app_config)
+        namespace = self.get_app_config_namespace(app_config)
         action_id = "NOOP"
         # NOOP is the action the engine consults for has_module_perms — the
         # "does this user have any permission in this app?" check Django uses
@@ -367,7 +367,7 @@ class Engine:
     def _register_model_default_legacy_perm_actions(
         self, app_config: AppConfig, model: ModelBase, deprecated_writes: bool = False
     ) -> None:
-        namespace = self._get_app_config_namespace(app_config)
+        namespace = self.get_app_config_namespace(app_config)
         object_name = model._meta.object_name
         opts = model._meta
         for operation, group_basenames in get_default_permission_groups(model).items():

@@ -120,6 +120,9 @@ CONFIGURATION_RESOURCE_TYPE = ResourceType(
     attrs={"name": AttrSpec(str, help_text="The name of the Santa configuration.")},
 )
 
+# the resource types that the events of this app can be a member of, see zentral.core.events.pbac
+EVENT_CONTAINER_RESOURCE_TYPES = (CONFIGURATION_RESOURCE_TYPE,)
+
 
 SCOPED_CLIENT_MODE_RESOURCE_TYPE = ResourceType(
     "ScopedClientMode", get_namespace(),

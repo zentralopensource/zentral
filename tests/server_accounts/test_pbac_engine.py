@@ -559,6 +559,11 @@ class PBACEngineTestCase(TestCase):
             ("viewEnrollmentSecret", "Santa"),
             ("downloadJobUpload", "Turbo"),
             ("viewEnrollmentSecret", "Turbo"),
+            *(("viewEvent", module) for module in (
+                "Accounts", "ComplianceChecks", "GoogleWorkspace", "Incidents", "Intune", "Inventory", "Jamf", "MDM",
+                "Monolith", "Munki", "Osquery", "Probes", "Puppet", "Realms", "Santa", "Stores", "Turbo",
+                "WorkspaceONE",
+            )),
         )
         found_user_only_actions = 0
         global_user_action_group = engine.get_action_group(ActionGroupBasename.USER)
@@ -1180,6 +1185,24 @@ class PBACEngineSingletonAppliesToTestCase(TestCase):
 
     def test_service_account_entity_type_registered(self):
         self.assertIs(engine.entity_types[("ServiceAccount", None)], SERVICE_ACCOUNT)
+
+    def test_container_entity_types_registered(self):
+        # no action takes these types: their apps register them for the types of the other apps
+        for namespace_id, name, parents in (
+            ("Incidents", "Incident", []),
+            ("Inventory", "JMESPathCheck", []),
+            ("Monolith", "PkgInfoName", []),
+            ("Munki", "Configuration", []),
+            ("Munki", "ScriptCheck", []),
+            ("Osquery", "Query", []),
+            ("Probes", "ProbeSource", []),
+            ("Puppet", "Instance", ["Inventory::MetaBusinessUnit"]),
+            ("WorkspaceONE", "Instance", ["Inventory::MetaBusinessUnit"]),
+        ):
+            with self.subTest(namespace_id=namespace_id, name=name):
+                et = engine.entity_types[(name, namespace_id)]
+                self.assertEqual([parent.qualified_name for parent in et.parents], parents)
+                self.assertEqual(et.attrs, {})
 
     def test_role_entity_type_registered(self):
         self.assertIs(engine.entity_types[("Role", None)], ROLE)

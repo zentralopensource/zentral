@@ -53,6 +53,10 @@ The ZQL reference is a new page of the development documentation. It describes t
 
 Zentral does not start when the `events`, `incidents`, `compliance_checks`, `provisioning` or `pbac` module of an app imports a Python module that is missing. Before, it started without this part of the app, and without an error.
 
+Each module that has events has a `viewEvent` PBAC action now, for example `Santa::Action::"viewEvent"`, and `Root::Action::"viewEvent"` is for the events that belong to no module. Their resource is the event, with one type for each module, for example `Santa::Event`. An event is a member of its machine, of its meta business units and of the objects of its module that own it, so a policy can be scoped to a meta business unit or to a Santa configuration. It can also test the type, the tags, the matched probes and the incidents of the event. No page and no API endpoint checks these actions yet: the *Events* pages do not change.
+
+⚠️ The `UserActions` and `AdminActions` groups contain the `viewEvent` action of their module, and `Action::"GlobalUserActions"` and `Action::"GlobalAdminActions"` contain them too. The policies that give these groups will give the events, without a change, when Zentral starts to check the actions. The `ViewerActions` groups do not contain them.
+
 
 #### Documentation
 

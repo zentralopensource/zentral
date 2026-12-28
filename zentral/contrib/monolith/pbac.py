@@ -26,6 +26,10 @@ REPOSITORY_RESOURCE_TYPE = ResourceType("Repository", get_namespace(), parents=(
 CATALOG_RESOURCE_TYPE = ResourceType("Catalog", get_namespace(), parents=(REPOSITORY_RESOURCE_TYPE,))
 PKG_INFO_RESOURCE_TYPE = ResourceType("PkgInfo", get_namespace(),
                                       parents=(REPOSITORY_RESOURCE_TYPE, CATALOG_RESOURCE_TYPE))
+PKG_INFO_NAME_RESOURCE_TYPE = ResourceType("PkgInfoName", get_namespace())
+
+# the resource types that the events of this app can be a member of, see zentral.core.events.pbac
+EVENT_CONTAINER_RESOURCE_TYPES = (REPOSITORY_RESOURCE_TYPE, PKG_INFO_NAME_RESOURCE_TYPE)
 
 
 # actions

@@ -45,6 +45,12 @@ TAXONOMY_RESOURCE_TYPE = ResourceType("Taxonomy", get_namespace(), attrs={
 TAG_RESOURCE_TYPE = ResourceType("Tag", get_namespace(), attrs={
     "name": AttrSpec(str, help_text="The name of the tag."),
 }, parents=(TAXONOMY_RESOURCE_TYPE,))
+JMESPATH_CHECK_RESOURCE_TYPE = ResourceType("JMESPathCheck", get_namespace())
+
+# the resource types that the events of this app can be a member of, see zentral.core.events.pbac
+EVENT_CONTAINER_RESOURCE_TYPES = (JMESPATH_CHECK_RESOURCE_TYPE,)
+# the same, for the events of all the apps
+SHARED_EVENT_CONTAINER_RESOURCE_TYPES = (MACHINE_RESOURCE_TYPE, MBU_RESOURCE_TYPE)
 
 
 # actions

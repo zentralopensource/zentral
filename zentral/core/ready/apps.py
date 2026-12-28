@@ -14,4 +14,6 @@ class ZentralReadyAppConfig(AppConfig):
     verbose_name = "Zentral ready app"
 
     def ready(self):
+        from zentral.core.events.pbac import register_event_actions
+        register_event_actions(engine)
         engine.close_registration()

@@ -76,6 +76,55 @@ permit (
 );
 ```
 
+### The events
+
+Each module that has events has a `viewEvent` action, for example `Santa::Action::"viewEvent"`. The module of an event is the app that defines its type. The module of a `zentral_audit` event is the app of its object. `Root::Action::"viewEvent"` is for the events that belong to no module: the events of a type that no installed app defines, and the audit events without a module.
+
+> **No page and no API endpoint checks these actions yet.** A policy can name them, but they do not open or hide any event today. The *Events* pages of the machines and of the other objects still need the view actions of these objects.
+
+An event can show who did what on a machine, so `viewEvent` is not a member of the `ViewerActions` groups:
+
+| Group | Events |
+| --- | --- |
+| `<Namespace>::Action::"ViewerActions"`, `Action::"GlobalViewerActions"` | None |
+| `<Namespace>::Action::"UserActions"`, `<Namespace>::Action::"AdminActions"` | The events of the module |
+| `Action::"GlobalUserActions"` | The events of every module |
+| `Root::Action::"AdminActions"` | The events that belong to no module |
+| `Action::"GlobalAdminActions"` | All the events |
+
+The resource is the event. Each module has its own type, for example `Santa::Event`, and the events that belong to no module are of the type `Root::Event`.
+
+An event is a member of its machine, of its meta business units, and of the objects of its module that own it, for example a Santa configuration or an Osquery query. A policy on one of these objects gives its events too: `Santa::Action::"UserActions"` with `resource in Santa::Configuration::"3"` gives the events of this configuration. The Schema browser lists the types for each module. A policy cannot name an object of another module: `MDM::Action::"viewEvent"` with `resource in Osquery::Query::"3"` is not valid.
+
+A policy can also test the attributes of the event. They are the same in every module:
+
+| Attribute | Value |
+| --- | --- |
+| `type` | The type of the event |
+| `tags` | The tags of the event |
+| `probes` | The probes that the event matched |
+| `incidents` | The incidents that the event opened or updated |
+
+An event that matched a probe is not a member of the probe, and an event that opened an incident is not a member of the incident. The members of a probe or of an incident are the events about it, for example a change of the status of the incident.
+
+A list of actions in a policy takes the actions of one module only. For the events of every module, use `Action::"GlobalUserActions"` and test an attribute with `resource has`: only the events have `tags`, `probes` or `incidents`, so the policy gives nothing else.
+
+```
+// The santa_event events of one meta business unit
+permit (
+  principal in Role::"6", // Support
+  action == Santa::Action::"viewEvent",
+  resource in Inventory::MetaBusinessUnit::"3"
+) when { resource.type == "santa_event" };
+
+// All the events that a probe matched, in every module
+permit (
+  principal in Role::"6", // Support
+  action in Action::"GlobalUserActions",
+  resource
+) when { resource has probes && resource.probes.contains(Probes::ProbeSource::"12") };
+```
+
 ## Worked example
 
 The "Support" role (pk 6) should be able to view everything in the inventory app, and additionally be allowed to create or delete the `YOLO` tag on machines — but not any other tag.
