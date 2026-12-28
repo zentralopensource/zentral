@@ -80,15 +80,26 @@ permit (
 
 Each module that has events has a `viewEvent` action, for example `Santa::Action::"viewEvent"`. The module of an event is the app that defines its type. The module of a `zentral_audit` event is the app of its object. `Root::Action::"viewEvent"` is for the events that belong to no module: the events of a type that no installed app defines, and the audit events without a module.
 
+Some audit events show content that only the Admin groups can read. They need the `viewRestrictedEvent` action of their module, and `viewEvent` does not give them:
+
+| Action | Audit events | Content |
+| --- | --- | --- |
+| `Accounts::Action::"viewRestrictedEvent"` | The policies | The source of the policy |
+| `Accounts::Action::"viewRestrictedEvent"` | The OIDC API token issuers | The [CEL condition](../apps/core.md#oidc-api-token-issuers) |
+| `Monolith::Action::"viewRestrictedEvent"` | The PkgInfos | The raw [pkginfo](../apps/monolith.md#pkginfo-data), with its scripts |
+
+This action limits who can read these events in Zentral. It does not replace the redaction of the secrets, because an external event store has its own access rules. Zentral cannot find a secret in the script of a pkginfo, so the event shows it.
+
 > **No page and no API endpoint checks these actions yet.** A policy can name them, but they do not open or hide any event today. The *Events* pages of the machines and of the other objects still need the view actions of these objects.
 
-An event can show who did what on a machine, so `viewEvent` is not a member of the `ViewerActions` groups:
+An event can show who did what on a machine, so `viewEvent` is not a member of the `ViewerActions` groups. `viewRestrictedEvent` is a member of the `AdminActions` groups only:
 
 | Group | Events |
 | --- | --- |
 | `<Namespace>::Action::"ViewerActions"`, `Action::"GlobalViewerActions"` | None |
-| `<Namespace>::Action::"UserActions"`, `<Namespace>::Action::"AdminActions"` | The events of the module |
-| `Action::"GlobalUserActions"` | The events of every module |
+| `<Namespace>::Action::"UserActions"` | The events of the module, without the restricted audit events |
+| `<Namespace>::Action::"AdminActions"` | The events of the module |
+| `Action::"GlobalUserActions"` | The events of every module, without the restricted audit events |
 | `Root::Action::"AdminActions"` | The events that belong to no module |
 | `Action::"GlobalAdminActions"` | All the events |
 

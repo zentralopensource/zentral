@@ -87,8 +87,18 @@ def get_event_app_configs() -> list:
     return [app_config for _, app_config in sorted(app_configs.items())]
 
 
+def get_restricted_models(app_config) -> list[str]:
+    """The models of the app with audit events for the Admin groups only, as the audit events name them.
+
+    A model sets restricted_audit_events when its audit events show what a view action keeps for the Admin groups.
+    """
+    return sorted(model._meta.label_lower for model in app_config.get_models()
+                  if getattr(model, "restricted_audit_events", False))
+
+
 def register_event_actions(engine: Engine) -> None:
-    """Register the event resource types and their view actions: one of each for each module and for Root.
+    """Register the event resource types and their view actions: one of each for each module and for Root, and one more
+    action for each module with restricted audit events. An event has one action.
 
     To call when all the apps are ready: the modules, the event types and the containers are known only then.
     """
@@ -103,12 +113,24 @@ def register_event_actions(engine: Engine) -> None:
 
     for app_config in get_event_app_configs():
         namespace = engine.get_app_config_namespace(app_config)
+        applies_to = get_applies_to(namespace, get_event_container_types(app_config))
+        help_text = "Read the events of the module."
+        restricted_models = ", ".join(get_restricted_models(app_config))
+        if restricted_models:
+            help_text = f"{help_text} The audit events of these models need viewRestrictedEvent: {restricted_models}."
+            engine.register_action(
+                "viewRestrictedEvent",
+                namespace,
+                [ActionGroupBasename.ADMIN],
+                applies_to=applies_to,
+                help_text=f"Read the audit events of these models: {restricted_models}.",
+            )
         engine.register_action(
             "viewEvent",
             namespace,
             [ActionGroupBasename.ADMIN, ActionGroupBasename.USER],
-            applies_to=get_applies_to(namespace, get_event_container_types(app_config)),
-            help_text="Read the events of the module.",
+            applies_to=applies_to,
+            help_text=help_text,
         )
     root_namespace = engine.get_namespace(NAMESPACE_ID)
     engine.register_action(

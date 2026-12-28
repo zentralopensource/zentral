@@ -319,6 +319,8 @@ class APIToken(models.Model):
 class OIDCAPITokenIssuer(models.Model):
     # the verbose name of this model gives "accounts_oidcapi_token_issuer"
     linked_objects_key = "accounts_oidc_api_token_issuer"
+    # they show the CEL condition, see viewOIDCAPITokenIssuerCondition
+    restricted_audit_events = True
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -425,6 +427,7 @@ class Policy(models.Model):
         "delete": None,
         "view": (ActionGroupBasename.ADMIN,),
     }
+    restricted_audit_events = True
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     provisioning_uid = models.CharField(max_length=256, unique=True, null=True, editable=False)

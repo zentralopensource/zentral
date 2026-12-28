@@ -457,6 +457,9 @@ def pkg_info_path(instance, filename):
 
 
 class PkgInfo(models.Model):
+    # they show the raw pkginfo, see viewPkgInfoData
+    restricted_audit_events = True
+
     repository = models.ForeignKey(Repository, on_delete=models.CASCADE)
     name = models.ForeignKey(PkgInfoName, on_delete=models.CASCADE)
     version = models.CharField(max_length=256)
