@@ -120,6 +120,14 @@ class TurboPBACScopingTestCase(TestCase):
             "or": f'resource in Inventory::MetaBusinessUnit::"{self.mbu_a.pk}" '
                   f'|| resource in Turbo::Configuration::"{self.c2.pk}"',
             "not": f'!(resource in Turbo::Configuration::"{self.c2.pk}")',
+            "has": "resource has job",
+            "has an attribute of another type": 'resource has artifact && resource.artifact == "archive"',
+            "set contains": f'["{kind}", "yolo"].contains(resource.job.kind)',
+            "set contains the row": f'[{row_type}::"{row.pk}"].contains(resource)',
+            "if": f'if resource in Inventory::MetaBusinessUnit::"{self.mbu_a.pk}" '
+                  f'then resource.job.kind == "{kind}" else resource in Turbo::Configuration::"{self.c2.pk}"',
+            "if with a decided condition": f'if resource has artifact then resource.artifact == "archive" '
+                                           f'else resource.job.kind == "{kind}"',
         }
         return core, others
 
@@ -246,6 +254,14 @@ class TurboPBACScopingTestCase(TestCase):
             "and": f'resource in Turbo::Configuration::"{self.c1.pk}" && resource.job.kind != "{kind}"',
             "or": f'resource.job.kind == "{kind}" || resource in Turbo::Configuration::"{self.c2.pk}"',
             "not": f'!(resource in Turbo::Configuration::"{self.c2.pk}")',
+            "has": "resource has job",
+            "has an attribute of another type": 'resource has artifact && resource.artifact == "archive"',
+            "set contains": f'["{kind}", "yolo"].contains(resource.job.kind)',
+            "set contains the row": f'[{row_type}::"{row.pk}"].contains(resource)',
+            "if": f'if resource in Turbo::Configuration::"{self.c1.pk}" '
+                  f'then resource.job.kind == "{kind}" else resource in Turbo::Configuration::"{self.c2.pk}"',
+            "if with a decided condition": f'if resource has artifact then resource.artifact == "archive" '
+                                           f'else resource.job.kind == "{kind}"',
         }
         return core, others
 

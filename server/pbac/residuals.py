@@ -21,6 +21,9 @@ _POLICY_KEYS = {"effect", "principal", "action", "resource", "conditions", "anno
 # The deepest nesting of conditions that this module reads. It and Django recurse on the nesting, so a deeper
 # policy is refused. A chain of one operator, such as a || b || c, is one level.
 _MAX_DEPTH = 32
+# An if-then-else puts its condition in the predicate two times, so a condition in a condition, and so on, doubles
+# the predicate each time. A condition counts for this number of levels.
+_CONDITION_DEPTH = 8
 
 
 class Target:
@@ -32,6 +35,7 @@ class Target:
 
     def __init__(self, *resource_types):
         self.resource_types = {resource_type.qualified_name for resource_type in resource_types}
+        self.resource_attrs = [resource_type.attrs for resource_type in resource_types]
         self.container_types = set()
         types = [parent for resource_type in resource_types for parent in resource_type.parents]
         while types:
@@ -47,6 +51,18 @@ class Target:
         raise Unsupported
 
     def attribute_equal(self, path, literal_type, value):
+        raise Unsupported
+
+    def attribute_contains(self, path, literal_type, value):
+        """The resources with the value in a set attribute. Cedar errors on an attribute that is not a set."""
+        raise Unsupported
+
+    def has_attribute(self, name):
+        specs = [attrs.get(name) for attrs in self.resource_attrs]
+        if all(spec is None for spec in specs):
+            return False
+        if all(spec is not None and spec.required for spec in specs):
+            return True
         raise Unsupported
 
     def resource_in(self, entity_type, entity_ids):
@@ -153,6 +169,29 @@ def _equal(left, right, target):
     return target.resource_equal(literal_type, value)
 
 
+def _elements(expr):
+    op, elements = _node(expr)
+    # an empty set asks nothing about the attribute it is compared with, and Cedar errors if this one is not there
+    if op != "Set" or not isinstance(elements, list) or not elements:
+        raise Unsupported
+    return elements
+
+
+def _contains(op, left, right, target):
+    if op == "contains" and _node(left)[0] == "Set":
+        value = False
+        for element in _elements(left):
+            value = _or(value, _equal(element, right, target))
+        return value
+    path = _path(left)
+    if not path:
+        raise Unsupported
+    combine, value = (_and, True) if op == "containsAll" else (_or, False)
+    for element in [right] if op == "contains" else _elements(right):
+        value = combine(value, target.attribute_contains(path, *_literal(element)))
+    return value
+
+
 def _chain(op, expr):
     """The operands of a || b || c, in order, without recursion: Cedar nests a chain as deep as it is long."""
     operands = []
@@ -212,6 +251,21 @@ def _boolean(expr, target, depth=0):
                 return _resource_in([right], target)
             if isinstance(elements, list):
                 return _resource_in(elements, target)
+    elif op in ("contains", "containsAny", "containsAll"):
+        return _contains(op, *_operands(arg, "left", "right"), target)
+    elif op == "has":
+        if isinstance(arg, dict) and set(arg) == {"left", "attr"} and arg["left"] == _UNKNOWN_RESOURCE:
+            name = arg["attr"]
+            if isinstance(name, str):
+                return target.has_attribute(name)
+    elif op == "if-then-else":
+        condition, then, otherwise = _operands(arg, "if", "then", "else")
+        condition = _boolean(condition, target, depth + _CONDITION_DEPTH)
+        # Cedar evaluates one branch, so the other one can be outside the subset when the condition is decided
+        if isinstance(condition, bool):
+            return _boolean(then if condition else otherwise, target, depth + 1)
+        return _or(_and(condition, _boolean(then, target, depth + 1)),
+                   _and(_not(condition), _boolean(otherwise, target, depth + 1)))
     elif op == "is":
         # Cedar gives `is … in …` as an is and an in. An in in the is would be lost.
         if isinstance(arg, dict) and set(arg) == {"left", "entity_type"} and arg["left"] == _UNKNOWN_RESOURCE:

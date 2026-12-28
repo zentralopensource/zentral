@@ -10,7 +10,7 @@ from django.utils.crypto import get_random_string
 
 from accounts.models import Policy, User
 from pbac.entities import Action, Namespace
-from pbac.residuals import _MAX_DEPTH
+from pbac.residuals import _CONDITION_DEPTH, _MAX_DEPTH
 from pbac.scoping import SQLMap, compile_policies, scope_queryset, values_q, visible_row_counts, visible_rows
 from pbac.types import USER, AppliesTo, AttrSpec, ResourceType, SetOf
 from zentral.contrib.inventory.pbac import MACHINE_RESOURCE_TYPE
@@ -91,6 +91,15 @@ def forbid(body, kind="when"):
 ROW = entity("Turbo::OneTimeJobMachine", "5")
 IN_ROW = binary("in", RESOURCE, ROW)
 KIND_IS_SCRIPT = binary("==", attr("job", "kind"), value("script"))
+KIND_IS_LIKE = {"like": {"left": attr("job", "kind"), "pattern": [{"Literal": "s"}, "Wildcard"]}}
+
+
+def has(name, left=RESOURCE):
+    return {"has": {"left": left, "attr": name}}
+
+
+def if_then_else(condition, then, otherwise):
+    return {"if-then-else": {"if": condition, "then": then, "else": otherwise}}
 
 
 class ValuesQTestCase(SimpleTestCase):
@@ -360,6 +369,86 @@ class CompilePoliciesTestCase(TestCase):
                              (resource_in("Inventory::Machine", "C02\x00"), False)):
             self.assertIs(self.compile(permit(expr)), result)
 
+    # has
+
+    def test_has(self):
+        self.assertIs(self.compile(permit(has("job"))), True)
+        for name in ("kind", "job.kind", "yolo"):
+            self.assertIs(self.compile(permit(has(name))), False)
+
+    def test_has_an_attribute_that_the_map_does_not_have(self):
+        # the type declares it, so each row has it
+        sql_map = SQLMap(OneTimeJobMachine, ONE_TIME_JOB_MACHINE_RESOURCE_TYPE, {}, {})
+        self.assertIs(compile_policies({"policy0": permit(has("job"))}, sql_map), True)
+
+    def test_has_guards_an_attribute_of_another_type(self):
+        body = binary("&&", has("artifact"), binary("==", attr("artifact"), value("archive")))
+        self.assertEqual(self.compile(permit(IN_ROW), forbid(body)), Q(pk=5))
+
+    def test_unsupported_has(self):
+        for body in (has("kind", attr("job")), has(["job"]), {"has": {"left": RESOURCE}}, {"has": "job"}):
+            self.assertUnsupported(body)
+
+    # contains
+
+    def test_a_set_contains_an_attribute(self):
+        expr = binary("contains", {"Set": [value("script"), value(3), value("mscp_check")]}, attr("job", "kind"))
+        self.assertEqual(self.compile(permit(expr)),
+                         Q(one_time_job__job__kind="script") | Q(one_time_job__job__kind="mscp_check"))
+
+    def test_a_set_contains_the_resource(self):
+        expr = binary("contains", {"Set": [ROW, entity("Turbo::OneTimeJob", JOB_UUID)]}, RESOURCE)
+        self.assertEqual(self.compile(permit(expr)), Q(pk=5))
+
+    def test_a_set_of_attributes_contains_a_value(self):
+        expr = binary("contains", {"Set": [attr("job", "kind")]}, value("script"))
+        self.assertEqual(self.compile(permit(expr)), Q(one_time_job__job__kind="script"))
+
+    def test_unsupported_contains(self):
+        kinds = {"Set": [value("script")]}
+        for body in (
+            binary("contains", {"Set": []}, attr("job", "kind")),
+            binary("contains", {"Set": value("script")}, attr("job", "kind")),
+            binary("contains", kinds, attr("yolo")),
+            binary("contains", {"Set": [KIND_IS_SCRIPT]}, attr("job", "kind")),
+            # Cedar errors on them: the attribute is not a set
+            binary("contains", attr("job", "kind"), value("script")),
+            binary("containsAny", attr("job", "kind"), kinds),
+            binary("containsAll", attr("job", "kind"), kinds),
+        ):
+            self.assertUnsupported(body)
+
+    # if-then-else
+
+    def test_if_then_else(self):
+        self.assertEqual(self.compile(permit(if_then_else(IN_ROW, KIND_IS_SCRIPT, value(True)))),
+                         (Q(pk=5) & Q(one_time_job__job__kind="script")) | ~Q(pk=5))
+
+    def test_if_then_else_with_a_decided_condition(self):
+        # Cedar evaluates one branch
+        self.assertEqual(self.compile(permit(if_then_else(has("job"), IN_ROW, KIND_IS_LIKE))), Q(pk=5))
+        self.assertEqual(self.compile(permit(if_then_else(has("yolo"), KIND_IS_LIKE, IN_ROW))), Q(pk=5))
+
+    def test_unsupported_if_then_else(self):
+        for body in (
+            if_then_else(KIND_IS_LIKE, IN_ROW, IN_ROW),
+            if_then_else(IN_ROW, KIND_IS_LIKE, value(False)),
+            if_then_else(IN_ROW, value(False), KIND_IS_LIKE),
+            # Cedar errors on a value that is not a boolean
+            if_then_else(value("yolo"), IN_ROW, IN_ROW),
+            if_then_else(IN_ROW, value("yolo"), IN_ROW),
+            {"if-then-else": {"if": value(True), "then": IN_ROW}},
+        ):
+            self.assertUnsupported(body)
+
+    def test_if_then_else_in_conditions(self):
+        # each one doubles the predicate
+        expr = IN_ROW
+        for _ in range(_MAX_DEPTH // _CONDITION_DEPTH):
+            expr = if_then_else(expr, KIND_IS_SCRIPT, value(False))
+        self.assertIsInstance(self.compile(permit(expr)), Q)
+        self.assertUnsupported(if_then_else(expr, KIND_IS_SCRIPT, value(False)))
+
     # boolean operators
 
     def test_and(self):
@@ -389,7 +478,7 @@ class CompilePoliciesTestCase(TestCase):
 
     def test_an_operand_that_decides_a_chain(self):
         # Cedar stops at it, so the operands after it can be outside the subset, but not the operands before it
-        unsupported = {"has": {"left": RESOURCE, "attr": "job"}}
+        unsupported = KIND_IS_LIKE
         is_another_type = {"is": {"left": RESOURCE, "entity_type": "Turbo::JobUpload"}}
         is_the_row_type = {"is": {"left": RESOURCE, "entity_type": "Turbo::OneTimeJobMachine"}}
         not_an_ancestor = resource_in("Turbo::Job", JOB_UUID)
@@ -443,9 +532,7 @@ class CompilePoliciesTestCase(TestCase):
 
     def test_unsupported_expressions(self):
         for body in (
-            {"has": {"left": RESOURCE, "attr": "job"}},
-            {"like": {"left": attr("job", "kind"), "pattern": [{"Literal": "s"}, "Wildcard"]}},
-            {"if-then-else": {"if": IN_ROW, "then": value(True), "else": value(False)}},
+            KIND_IS_LIKE,
             binary("==", binary("+", value(1), value(1)), value(2)),
             binary("==", {".": {"left": {"unknown": [{"Value": "context"}]}, "attr": "a"}}, value(1)),
             value("yolo"),
@@ -507,7 +594,7 @@ class CompilePoliciesTestCase(TestCase):
         self.assertUnsupported(binary("==", {".": {"left": RESOURCE, "attr": ["job"]}}, value("script")))
 
     def test_one_unsupported_policy_is_enough(self):
-        self.assertIsNone(self.compile(permit(IN_ROW), forbid({"has": {"left": RESOURCE, "attr": "job"}})))
+        self.assertIsNone(self.compile(permit(IN_ROW), forbid(KIND_IS_LIKE)))
 
 
 class ScopeQuerysetTestCase(TestCase):
@@ -614,6 +701,13 @@ class ScopeQuerysetTestCase(TestCase):
                 expr = binary("&&", binary("!=", attr("job", "kind"), value("yolo")), expr)
             else:
                 expr = binary("||", resource_in("Turbo::OneTimeJobMachine", "0"), expr)
+        q = compile_policies({"policy0": permit(expr)}, SQL_MAP)
+        self.assertEqual(list(self.queryset.filter(q)), [self.rows[0]])
+
+    def test_the_deepest_if_then_else_is_valid_sql(self):
+        expr = KIND_IS_SCRIPT
+        for i in range(_MAX_DEPTH - _CONDITION_DEPTH + 1):
+            expr = if_then_else(resource_in("Turbo::OneTimeJobMachine", str(-i)), IN_ROW, expr)
         q = compile_policies({"policy0": permit(expr)}, SQL_MAP)
         self.assertEqual(list(self.queryset.filter(q)), [self.rows[0]])
 

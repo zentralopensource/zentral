@@ -443,10 +443,10 @@ class EnrollmentSecretRowsTestCase(TestCase):
         )
 
     def test_rows_sql_and_decisions(self):
-        # `has` is not in the SQL subset, so each enrollment gets its own decision: the same rows
+        # `resource in resource` is not in the SQL subset, so each enrollment gets its own decision: the same rows
         in_mbu = f'resource in Inventory::MetaBusinessUnit::"{self.mbu.pk}"'
         for scope, when, decided_rows in ((in_mbu, "", False),
-                                          ("resource", f" when {{ {in_mbu} && !(resource has yolo) }}", True)):
+                                          ("resource", f" when {{ {in_mbu} && resource in resource }}", True)):
             Policy.objects.update_or_create(
                 name="Tests enrollment secret rows",
                 defaults={"source": (f'permit (principal in Role::"{self.group.pk}", '
