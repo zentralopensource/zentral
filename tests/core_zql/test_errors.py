@@ -1,7 +1,8 @@
 import copy
 import pickle
 from django.test import SimpleTestCase
-from zentral.core.zql.errors import ZQLError, ZQLSyntaxError
+from zentral.core.zql.checker import check
+from zentral.core.zql.errors import ZQLCheckError, ZQLError, ZQLSyntaxError
 from zentral.core.zql.parser import parse
 
 
@@ -69,3 +70,23 @@ class ZQLErrorsTestCase(SimpleTestCase):
         error = pickle.loads(pickle.dumps(ZQLError("a message")))
         self.assertIs(type(error), ZQLError)
         self.assertEqual(error.args, ("a message",))
+
+    def test_check_error(self):
+        error = ZQLCheckError('unknown source "event"')
+        self.assertIsInstance(error, ZQLError)
+        self.assertNotIsInstance(error, ZQLSyntaxError)
+        self.assertEqual(str(error), 'unknown source "event"')
+
+    def test_check_error_of_the_checker(self):
+        for query in (
+            "event | limit 1",
+            "events | where datetrunc(a, 1d) > now()",
+        ):
+            with self.subTest(query=query):
+                with self.assertRaises(ZQLCheckError) as cm:
+                    check(parse(query))
+                self.assertIsNone(cm.exception.__context__)
+                self.assertIsNone(cm.exception.__cause__)
+                for error in (pickle.loads(pickle.dumps(cm.exception)), copy.deepcopy(cm.exception)):
+                    self.assertIs(type(error), ZQLCheckError)
+                    self.assertEqual(error.args, cm.exception.args)

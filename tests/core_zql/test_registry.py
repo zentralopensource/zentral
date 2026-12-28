@@ -9,6 +9,7 @@ from zentral.core.zql.parser import get_lark_parser, parse
 from zentral.core.zql.registry import (CAPABILITY_NAMES, FUNCTIONS, LINKED, LITERALS, OPERATORS, ORDERED_TYPES, PATHS,
                                        STAGES, VALUE_TYPES, Capability, Entry, Function, Operator, Parameter, Type,
                                        by_name)
+from .utils import check_text
 
 
 KEYWORD_RE = re.compile(r"([a-z]+)\(\?!\[A-Za-z0-9_\]\)")
@@ -138,6 +139,12 @@ class ZQLRegistryTestCase(SimpleTestCase):
                 self.assertTrue(entry.grammar)
 
     # examples
+
+    def test_the_checker_accepts_each_example(self):
+        for entry in registry.get_entries():
+            for example in entry.examples:
+                with self.subTest(entry=entry.name, query=example.query):
+                    self.assertEqual(check_text(example.query).warnings, ())
 
     def test_each_example_has_the_construct_of_its_entry(self):
         for entry in registry.get_entries():

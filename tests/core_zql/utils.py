@@ -1,3 +1,5 @@
+from zentral.core.zql.checker import check
+from zentral.core.zql.parser import parse
 from zentral.core.zql.registry import Capability, Type
 from zentral.core.zql.sources import DYNAMIC, Array, Object, RowType, Scalar, Source, Sources
 
@@ -122,3 +124,7 @@ def build_sources(*sources):
 
 
 SOURCES = build_sources(EVENTS, MACHINES)
+
+
+def check_text(text):
+    return check(parse(text), SOURCES)

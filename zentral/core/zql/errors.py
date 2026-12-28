@@ -14,3 +14,7 @@ class ZQLSyntaxError(ZQLError):
     def __reduce__(self):
         # args has the message of str() only, and pickle and copy call __init__ with args
         return type(self), (self.message, self.line, self.column, self.offset), self.__dict__
+
+
+class ZQLCheckError(ZQLError):
+    pass
