@@ -528,6 +528,10 @@ class BaseEvent(object):
     def get_linked_objects_keys(self):
         return {}
 
+    def get_fallback_meta_business_unit_ids(self):
+        # only called when the inventory has no meta business unit for the machine
+        return []
+
     # notification methods
 
     @cached_property

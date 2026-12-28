@@ -58,6 +58,16 @@ class MDMDeviceNotificationEvent(BaseEvent):
     event_type = "mdm_device_notification"
     tags = ["mdm"]
 
+    def get_fallback_meta_business_unit_ids(self):
+        # a device is notified before its first inventory
+        from zentral.contrib.mdm.models import EnrolledDevice  # circular import
+        enrolled_device = EnrolledDevice.objects.filter(udid=self.payload["udid"]).first()
+        # not the current enrollment session: a blocked device has none, and it is notified too
+        enrollment_session = enrolled_device and enrolled_device.latest_enrollment_session
+        if not enrollment_session:
+            return []
+        return [enrollment_session.enrollment_secret.meta_business_unit_id]
+
 
 register_event_type(MDMDeviceNotificationEvent)
 

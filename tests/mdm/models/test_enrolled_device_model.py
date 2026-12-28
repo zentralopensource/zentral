@@ -5,8 +5,9 @@ from django.db import connection
 from django.test import TestCase
 from django.utils.crypto import get_random_string
 
-from tests.mdm.utils import force_push_certificate
+from tests.mdm.utils import force_dep_enrollment_session, force_push_certificate
 from tests.zentral_test_utils.assertions.serialization_assertions import SerializeForEventAssertions
+from zentral.contrib.inventory.models import MetaBusinessUnit
 from zentral.contrib.mdm.models import EnrolledDevice
 from zentral.utils.time import naive_utcnow
 
@@ -148,6 +149,13 @@ class TestMDMEnrolledDeviceModel(TestCase, SerializeForEventAssertions):
         )
         self.assertIsNone(enrolled_device.current_enrollment_session)
         self.assertIsNone(enrolled_device.current_enrollment)
+
+    def test_enrolled_device_blocked_latest_enrollment_session(self):
+        mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        session, _, _ = force_dep_enrollment_session(mbu, authenticated=True, completed=True)
+        enrolled_device = session.enrolled_device
+        enrolled_device.block()
+        self.assertEqual(enrolled_device.latest_enrollment_session, session)
 
     def test_enrolled_device_no_current_enrollment_session(self):
         enrolled_device = EnrolledDevice.objects.create(

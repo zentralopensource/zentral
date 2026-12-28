@@ -689,6 +689,8 @@ The notifications Zentral sends on its own, while reconciling artifacts or handl
 
 A device or a user that never connected after its enrollment is notified every 30 seconds during the first five minutes. After that, Zentral waits longer and longer between two notifications: a tenth of the time since the enrollment, and one day at most.
 
+The linked objects of an `mdm_device_notification` event contain the meta business units of the device in the inventory. When the inventory has none, for example before the first inventory of the device, they contain the meta business unit of its latest enrollment.
+
 ### Blocking a device
 
 Blocking and unblocking a device are recorded with the `updated` action, from the *Block*/*Unblock* buttons on the device detail page as well as from the `block/` and `unblock/` HTTP API endpoints. The transition is visible in the `blocked_at` field, which is `null` when the device is not blocked:

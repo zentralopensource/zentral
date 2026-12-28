@@ -38,6 +38,8 @@ def add_meta_business_units(event):
     if not machine:
         return
     mbu_ids = sorted(mbu["id"] for mbu in machine.cached_serialized_info_for_event.get("meta_business_units", []))
+    if not mbu_ids:
+        mbu_ids = event.get_fallback_meta_business_unit_ids()
     if mbu_ids:
         event.metadata.add_objects({META_BUSINESS_UNIT_KEY: [(mbu_id,) for mbu_id in mbu_ids]})
 

@@ -1405,9 +1405,7 @@ class EnrolledDevice(models.Model):
             yield dict(zip(columns, t))
 
     @cached_property
-    def current_enrollment_session(self):
-        if self.blocked_at:
-            return
+    def latest_enrollment_session(self):
         try:
             es_info = next(self.iter_enrollment_session_info())
         except StopIteration:
@@ -1427,6 +1425,12 @@ class EnrolledDevice(models.Model):
             qs = UserEnrollmentSession.objects.select_related("user_enrollment")
         if qs:
             return qs.get(pk=es_info["id"])
+
+    @cached_property
+    def current_enrollment_session(self):
+        if self.blocked_at:
+            return
+        return self.latest_enrollment_session
 
     @cached_property
     def current_enrollment(self):
