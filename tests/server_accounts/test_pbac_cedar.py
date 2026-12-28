@@ -1,4 +1,6 @@
-from cedarpy import format_policies, PolicySet
+import json
+
+from cedarpy import format_policies, policies_to_json_str, PolicySet
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
 from django.test import RequestFactory, TestCase
@@ -52,6 +54,35 @@ class PBACCedarTestCase(TestCase):
         # clear
         pc.clear()
         self.assertIsNone(pc._policy_set)
+
+    def test_policies_cache_policy_pks(self):
+        def policy(source, **kwargs):
+            return Policy.objects.create(name=get_random_string(12), source=source, **kwargs)
+
+        def statement(i):
+            return f'permit (principal, action, resource) when {{ resource.job.kind == "{i}" }};'
+
+        policy("// no statement")
+        policy(statement("inactive"), is_active=False)
+        template = "permit (principal == ?principal, action, resource);"
+        expected = {
+            "a": policy(f'@id("policy0")\n{statement("a")} // the end'),
+            "b": policy(f'{template}\n{statement("b")}'),
+            **{str(i): policy(statement(i)) for i in range(10)},
+        }
+        two = policy(f'{statement("c")}\n{statement("d")}')
+        expected.update(c=two, d=two)
+        policy_set, policy_pks = PoliciesCache().policy_set_and_pks
+        self.assertEqual(len(policy_pks), 15)
+        # the statements as Cedar names them
+        statements = json.loads(policies_to_json_str("\n".join(
+            p.source for p in Policy.objects.filter(is_active=True)
+        )))["staticPolicies"]
+        self.assertEqual(
+            {s["conditions"][0]["body"]["=="]["right"]["Value"]: policy_pks[int(cedar_id.removeprefix("policy"))]
+             for cedar_id, s in statements.items()},
+            {kind: str(p.pk) for kind, p in expected.items()}
+        )
 
 
 class PBACSchemaCachedPropertyTestCase(TestCase):
@@ -592,6 +623,7 @@ class PBACCedarUnknownResourceTestCase(SerializeMixin, TestCase):
         policy = Policy(name="Tests", source=format_policies(source))
         policy.full_clean()
         policy.save()
+        return policy
 
     def _permit(self, scope="resource", condition=""):
         return (f'permit (principal in Role::"{self.group.pk}", '
@@ -644,24 +676,24 @@ class PBACCedarUnknownResourceTestCase(SerializeMixin, TestCase):
         self.assertIn("Cedar errors for", cm.output[0])
 
     def test_a_forbid_unless_a_meta_business_unit(self):
-        self._policy(self._permit()
-                     + 'forbid (principal, action == Turbo::Action::"viewOneTimeJobMachine", resource) '
-                       'unless { resource in Inventory::MetaBusinessUnit::"1" };')
-        self.assertEqual(undecided_policies(self._request()), {
-            "policy0": _residual("permit", TRUE),
-            "policy1": _residual("forbid", _and(TRUE, _and(TRUE, _and(TRUE, {"!": {"arg": {"in": {
+        policy = self._policy(self._permit()
+                              + 'forbid (principal, action == Turbo::Action::"viewOneTimeJobMachine", resource) '
+                                'unless { resource in Inventory::MetaBusinessUnit::"1" };')
+        self.assertEqual(undecided_policies(self._request()), {str(policy.pk): [
+            _residual("permit", TRUE),
+            _residual("forbid", _and(TRUE, _and(TRUE, _and(TRUE, {"!": {"arg": {"in": {
                 "left": UNKNOWN_RESOURCE,
                 "right": {"Value": {"__entity": {"type": "Inventory::MetaBusinessUnit", "id": "1"}}},
             }}}})))),
-        })
+        ]})
 
     def test_a_resource_scope_and_an_attribute_path(self):
-        self._policy(self._permit('resource in Turbo::Configuration::"c1"',
-                                  'when { resource.job.kind != "script" '
-                                  '       || resource == Turbo::OneTimeJobMachine::"5" }'))
+        policy = self._policy(self._permit('resource in Turbo::Configuration::"c1"',
+                                           'when { resource.job.kind != "script" '
+                                           '       || resource == Turbo::OneTimeJobMachine::"5" }'))
         kind = {".": {"left": {".": {"left": UNKNOWN_RESOURCE, "attr": "job"}}, "attr": "kind"}}
-        self.assertEqual(undecided_policies(self._request()), {
-            "policy0": _residual("permit", _and(TRUE, _and(TRUE, _and(
+        self.assertEqual(undecided_policies(self._request()), {str(policy.pk): [
+            _residual("permit", _and(TRUE, _and(TRUE, _and(
                 {"in": {"left": UNKNOWN_RESOURCE,
                         "right": {"Value": {"__entity": {"type": "Turbo::Configuration", "id": "c1"}}}}},
                 {"||": {
@@ -672,25 +704,25 @@ class PBACCedarUnknownResourceTestCase(SerializeMixin, TestCase):
                     }},
                 }},
             )))),
-        })
+        ]})
 
     def test_an_is_scope_and_a_set(self):
-        self._policy(self._permit('resource is Turbo::OneTimeJobMachine in Turbo::Configuration::"c1"',
-                                  'when { resource in [Inventory::MetaBusinessUnit::"1", '
-                                  '                    Inventory::MetaBusinessUnit::"2"] }'))
+        policy = self._policy(self._permit('resource is Turbo::OneTimeJobMachine in Turbo::Configuration::"c1"',
+                                           'when { resource in [Inventory::MetaBusinessUnit::"1", '
+                                           '                    Inventory::MetaBusinessUnit::"2"] }'))
         mbus = [{"Value": {"__entity": {"type": "Inventory::MetaBusinessUnit", "id": pk}}} for pk in ("1", "2")]
-        self.assertEqual(undecided_policies(self._request()), {
-            "policy0": _residual("permit", _and(TRUE, _and(TRUE, _and(
+        self.assertEqual(undecided_policies(self._request()), {str(policy.pk): [
+            _residual("permit", _and(TRUE, _and(TRUE, _and(
                 # the in of the scope is not in the is
                 _and({"is": {"left": UNKNOWN_RESOURCE, "entity_type": "Turbo::OneTimeJobMachine"}},
                      {"in": {"left": UNKNOWN_RESOURCE,
                              "right": {"Value": {"__entity": {"type": "Turbo::Configuration", "id": "c1"}}}}}),
                 {"in": {"left": UNKNOWN_RESOURCE, "right": {"Set": mbus}}},
             )))),
-        })
+        ]})
 
     def test_a_policy_of_another_action_is_false(self):
-        self._policy(self._permit(condition='when { resource.job.kind == "script" }')
-                     + 'permit (principal, action == Turbo::Action::"viewJobUpload", resource);')
+        policy = self._policy(self._permit(condition='when { resource.job.kind == "script" }')
+                              + 'permit (principal, action == Turbo::Action::"viewJobUpload", resource);')
         policies = undecided_policies(self._request())
-        self.assertEqual(policies["policy1"], _residual("permit", {"Value": False}))
+        self.assertEqual(policies[str(policy.pk)][1], _residual("permit", {"Value": False}))

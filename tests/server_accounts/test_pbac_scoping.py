@@ -9,8 +9,9 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.crypto import get_random_string
 
 from accounts.models import Policy, User
-from pbac.entities import Action, Namespace
-from pbac.residuals import _CONDITION_DEPTH, _MAX_DEPTH
+from pbac.engine import engine
+from pbac.entities import Action, Namespace, Principal, Request
+from pbac.residuals import _CONDITION_DEPTH, _MAX_DEPTH, Unsupported, read_policies
 from pbac.scoping import SQLMap, compile_policies, scope_queryset, values_q, visible_row_counts, visible_rows
 from pbac.types import USER, AppliesTo, AttrSpec, ResourceType, SetOf
 from zentral.contrib.inventory.pbac import MACHINE_RESOURCE_TYPE
@@ -165,7 +166,7 @@ class CompilePoliciesTestCase(TestCase):
     maxDiff = None
 
     def compile(self, *policies):
-        return compile_policies({f"policy{i}": p for i, p in enumerate(policies)}, SQL_MAP)
+        return compile_policies({f"pk{i}": [p] for i, p in enumerate(policies)}, SQL_MAP)
 
     def assertUnsupported(self, body):
         self.assertIsNone(self.compile(permit(body)))
@@ -379,7 +380,7 @@ class CompilePoliciesTestCase(TestCase):
     def test_has_an_attribute_that_the_map_does_not_have(self):
         # the type declares it, so each row has it
         sql_map = SQLMap(OneTimeJobMachine, ONE_TIME_JOB_MACHINE_RESOURCE_TYPE, {}, {})
-        self.assertIs(compile_policies({"policy0": permit(has("job"))}, sql_map), True)
+        self.assertIs(compile_policies({"pk0": [permit(has("job"))]}, sql_map), True)
 
     def test_has_guards_an_attribute_of_another_type(self):
         body = binary("&&", has("artifact"), binary("==", attr("artifact"), value("archive")))
@@ -667,6 +668,19 @@ class ScopeQuerysetTestCase(TestCase):
         self._policy('when { resource.job.kind like "scr*" }')
         self.assertIsNone(self._scope())
 
+    def test_a_refusal_names_the_zentral_policy(self):
+        self._policy('when { resource.job.kind == "script" }',
+                     forbid="forbid (principal, action, resource) when { resource in resource };")
+        policy = Policy.objects.get(name="Tests")
+        for name in ("A", "Z"):
+            Policy.objects.create(name=name, source=policy.source.split(";")[0] + ";")
+        policies = engine.undecided_policies(Request(Principal.from_user(self.user),
+                                                     view_one_time_job_machine_action, None))
+        self.assertEqual(len(policies), 3)
+        with self.assertRaises(Unsupported) as cm:
+            read_policies(policies, SQL_MAP)
+        self.assertEqual(cm.exception.args, (str(policy.pk),))
+
     def test_a_policy_of_another_type_that_is_not_supported(self):
         # resource.artifact is not in the map, but Cedar never reads it on a row of this list
         self._policy(forbid='forbid (principal, action, resource is Turbo::JobUpload) '
@@ -701,14 +715,14 @@ class ScopeQuerysetTestCase(TestCase):
                 expr = binary("&&", binary("!=", attr("job", "kind"), value("yolo")), expr)
             else:
                 expr = binary("||", resource_in("Turbo::OneTimeJobMachine", "0"), expr)
-        q = compile_policies({"policy0": permit(expr)}, SQL_MAP)
+        q = compile_policies({"pk0": [permit(expr)]}, SQL_MAP)
         self.assertEqual(list(self.queryset.filter(q)), [self.rows[0]])
 
     def test_the_deepest_if_then_else_is_valid_sql(self):
         expr = KIND_IS_SCRIPT
         for i in range(_MAX_DEPTH - _CONDITION_DEPTH + 1):
             expr = if_then_else(resource_in("Turbo::OneTimeJobMachine", str(-i)), IN_ROW, expr)
-        q = compile_policies({"policy0": permit(expr)}, SQL_MAP)
+        q = compile_policies({"pk0": [permit(expr)]}, SQL_MAP)
         self.assertEqual(list(self.queryset.filter(q)), [self.rows[0]])
 
     # visible_rows

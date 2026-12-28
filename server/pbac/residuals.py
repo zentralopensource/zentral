@@ -275,13 +275,13 @@ def _boolean(expr, target, depth=0):
     raise Unsupported
 
 
-def _policy(policy, target):
-    if not isinstance(policy, dict) or not set(policy) <= _POLICY_KEYS:
+def _statement(statement, target):
+    if not isinstance(statement, dict) or not set(statement) <= _POLICY_KEYS:
         raise Unsupported
     # the request has the principal and the action, so Cedar decides their scopes
-    if any(policy.get(scope) != _ALL for scope in ("principal", "action", "resource")):
+    if any(statement.get(scope) != _ALL for scope in ("principal", "action", "resource")):
         raise Unsupported
-    effect, conditions = _operands(policy, "effect", "conditions")
+    effect, conditions = _operands(statement, "effect", "conditions")
     if not isinstance(conditions, list):
         raise Unsupported
     value = True
@@ -293,26 +293,28 @@ def _policy(policy, target):
             value = _and(value, _not(_boolean(body, target)))
         else:
             raise Unsupported
+    if effect not in ("permit", "forbid"):
+        raise Unsupported
     return effect, value
 
 
 def read_policies(policies, target):
     """The predicate for the resources that the policies allow, True for all of them, False for none.
 
-    Raise Unsupported, with the id of the policy when there is one, if a policy cannot be read.
+    The policies are those of engine.undecided_policies(). Raise Unsupported, with the primary key of the Policy when
+    there is one, if a statement cannot be read.
     """
     if not isinstance(policies, dict):
         raise Unsupported
     permits = forbids = False
-    for policy_id, policy in policies.items():
-        try:
-            effect, value = _policy(policy, target)
-        except Unsupported as error:
-            raise Unsupported(policy_id) from error
-        if effect == "permit":
-            permits = _or(permits, value)
-        elif effect == "forbid":
-            forbids = _or(forbids, value)
-        else:
-            raise Unsupported(policy_id)
+    for policy_pk, statements in policies.items():
+        for statement in statements:
+            try:
+                effect, value = _statement(statement, target)
+            except Unsupported as error:
+                raise Unsupported(policy_pk) from error
+            if effect == "permit":
+                permits = _or(permits, value)
+            else:
+                forbids = _or(forbids, value)
     return _and(permits, _not(forbids))

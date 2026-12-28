@@ -78,7 +78,7 @@ class PBACResidualsTestCase(SimpleTestCase):
     """The expressions are tested with the Django target, in test_pbac_scoping."""
 
     def read(self, *policies, target=None):
-        return read_policies({f"policy{i}": p for i, p in enumerate(policies)}, target or ContainerTarget(ROOM))
+        return read_policies({f"pk{i}": [p] for i, p in enumerate(policies)}, target or ContainerTarget(ROOM))
 
     def test_a_target_without_django(self):
         predicate = self.read(policy("permit", resource_in("Building", "1")),
@@ -193,7 +193,13 @@ class PBACResidualsTestCase(SimpleTestCase):
                         "yolo"):
             with self.subTest(refused=refused), self.assertRaises(Unsupported) as cm:
                 self.read(permit, refused)
-            self.assertEqual(cm.exception.args, ("policy1",))
+            self.assertEqual(cm.exception.args, ("pk1",))
+
+    def test_a_refusal_of_the_second_statement_of_a_policy(self):
+        statements = [policy("permit", {"Value": True}), policy("yolo", {"Value": True})]
+        with self.assertRaises(Unsupported) as cm:
+            read_policies({"pk0": statements}, ContainerTarget(ROOM))
+        self.assertEqual(cm.exception.args, ("pk0",))
 
     def test_an_entity_that_the_request_does_not_carry(self):
         # Cedar gives an unknown for it too. It is not the resource.

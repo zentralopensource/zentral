@@ -20,6 +20,7 @@ class PoliciesCache:
 
     def __init__(self, with_sync=False):
         self._policy_set = None
+        self._policy_pks = None
         self._last_refresh_ts = None
         self._lock = threading.Lock()
         self.with_sync = with_sync  # if False, every read will hit the DB
@@ -28,6 +29,7 @@ class PoliciesCache:
     def clear(self, *args, **kwargs):
         with self._lock:
             self._policy_set = None
+            self._policy_pks = None
             self._last_refresh_ts = None
             logger.debug("Policies cache sync cleared")
 
@@ -52,12 +54,17 @@ class PoliciesCache:
             return
         logger.debug("Refresh policies cache")
         from accounts.models import Policy  # TODO reorganize to fix circular import?
-        concatenated_policies = "\n".join(
-            p.source.strip()
-            for p in Policy.objects.filter(type=Policy.Type.CEDAR, is_active=True)
-        ).strip()
-        # Policies stored in the DB are known-good so this should never raise an error
-        self._policy_set = PolicySet.from_str(concatenated_policies)
+        sources = []
+        policy_pks = []
+        # Policies stored in the DB are known-good so the parsing should never raise an error
+        for policy in Policy.objects.filter(type=Policy.Type.CEDAR, is_active=True):
+            source = policy.source.strip()
+            sources.append(source)
+            # Cedar names a statement after its position in the text, and it counts the templates
+            statements = PolicySet.from_str(source)
+            policy_pks.extend([str(policy.pk)] * (len(statements) + len(statements.templates())))
+        self._policy_set = PolicySet.from_str("\n".join(sources))
+        self._policy_pks = policy_pks
         self._last_refresh_ts = time.monotonic()
 
     @property
@@ -67,6 +74,13 @@ class PoliciesCache:
             # Also, the lock is not shared across the application.
             self._refresh()
             return self._policy_set
+
+    @property
+    def policy_set_and_pks(self):
+        """The policy set, and the primary key of the Policy of each statement: policy0 is the first one."""
+        with self._lock:
+            self._refresh()
+            return self._policy_set, self._policy_pks
 
 
 policies_cache = PoliciesCache(with_sync=True)
@@ -204,21 +218,28 @@ def authorize_requests(requests: list[Request]) -> None:
 def undecided_policies(request: Request):
     """Answer a request without a resource.
 
-    Return True or False when the answer is the same for all the resources. Else return the policies that
-    Cedar cannot decide without the resource, by policy id, in the JSON policy format of Cedar.
+    Return True or False when the answer is the same for all the resources. Else return the statements that
+    Cedar cannot decide without the resource, in the JSON policy format of Cedar: a list for each Policy, by
+    primary key.
 
     This format is not in the semver guarantee of Cedar, and a patch release can change it. The tests have
     examples of it, so that a cedarpy update that changes it fails.
     """
     serialized_requests, entities = _serialize_requests([request])
-    cedar_result = is_authorized_partial(serialized_requests[0], policies_cache.policy_set, entities)
+    policy_set, policy_pks = policies_cache.policy_set_and_pks
+    cedar_result = is_authorized_partial(serialized_requests[0], policy_set, entities)
     _log_cedar_errors(request, cedar_result)
     if cedar_result.decision == Decision.Allow:
         return True
     # NoDecision without a policy is also the answer when Cedar cannot read the request
     if cedar_result.decision == Decision.Deny or not cedar_result.residuals:
         return False
-    return cedar_result.residuals
+    statements = {int(cedar_id.removeprefix("policy")): statement
+                  for cedar_id, statement in cedar_result.residuals.items()}
+    policies = {}
+    for position, statement in sorted(statements.items()):
+        policies.setdefault(policy_pks[position], []).append(statement)
+    return policies
 
 
 # Cedar schema rendering
