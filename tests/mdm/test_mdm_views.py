@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 import plistlib
 import uuid
 import zipfile
@@ -875,11 +876,9 @@ class MDMViewsTestCase(TestCase):
         session, _, _ = force_user_enrollment_session(self.mbu)
         self.assertEqual(session.status, UserEnrollmentSession.STARTED)
         self.assertIsNone(session.enrolled_device)
-        device_udid = get_random_string(12)
-        serial_number = get_random_string(12)
+        enrollment_id = get_random_string(12)
         payload = {
-            "UDID": device_udid,
-            "SerialNumber": serial_number,
+            "EnrollmentID": enrollment_id,
             # No UserID or EnrollmentUserID → Device Channel
             "MessageType": "Authenticate",
             "Topic": session.get_enrollment().push_certificate.topic,
@@ -890,14 +889,15 @@ class MDMViewsTestCase(TestCase):
             "BuildVersion": "21F79",
         }
         response = self._put(
-            reverse("mdm_public:checkin"), payload, session, serial_number=serial_number
+            reverse("mdm_public:checkin"), payload, session, serial_number=""
         )
         self.assertEqual(response.status_code, 200)
         self._assertSuccess(post_event, new_enrolled_device=True, reenrollment=False)
         session.refresh_from_db()
         self.assertEqual(session.status, UserEnrollmentSession.AUTHENTICATED)
-        self.assertEqual(session.enrolled_device.udid, device_udid)
-        self.assertEqual(session.enrolled_device.serial_number, serial_number)
+        self.assertEqual(session.enrolled_device.udid, f"UE-{enrollment_id}")
+        self.assertEqual(session.enrolled_device.enrollment_id, enrollment_id)
+        self.assertEqual(session.enrolled_device.serial_number, f"UE-{enrollment_id}")
         self.assertEqual(
             session.enrolled_device.cert_not_valid_after, datetime(2034, 5, 6)
         )
@@ -1186,6 +1186,172 @@ class MDMViewsTestCase(TestCase):
         self.assertEqual(session.enrolled_device.push_magic, push_magic)
         self.assertEqual(session.enrolled_device.token.tobytes(), token)
 
+    def test_authenticate_other_device_udid_aborts(self, post_event):
+        other_session, other_udid, other_serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        other_device = other_session.enrolled_device
+        other_user = force_enrolled_user(other_device)
+        dep_session, _, _ = force_dep_enrollment_session(self.mbu)
+        ota_session, _, _ = force_ota_enrollment_session(self.mbu, phase3=True)
+        no_udids_session, _, _ = force_dep_enrollment_session(self.mbu)
+        no_udids_session.enrollment_secret.udids = None
+        no_udids_session.enrollment_secret.save()
+        two_udids_session, _, _ = force_dep_enrollment_session(self.mbu)
+        two_udids_session.enrollment_secret.udids = [other_udid, str(uuid.uuid4())]
+        two_udids_session.enrollment_secret.save()
+        for session in (dep_session, ota_session, no_udids_session, two_udids_session):
+            with self.subTest(session=session):
+                serial_number = session.enrollment_secret.serial_numbers[0]
+                response = self._put(
+                    reverse("mdm_public:checkin"),
+                    self._authenticate_payload(other_udid, serial_number, session),
+                    session,
+                )
+                self.assertEqual(response.status_code, 400)
+                self._assertAbort(
+                    post_event, "enrollment secret UDID mismatch", serial_number=serial_number, heartbeat=True
+                )
+                session.refresh_from_db()
+                self.assertIsNone(session.enrolled_device)
+                other_device.refresh_from_db()
+                self.assertEqual(other_device.serial_number, other_serial_number)
+                self.assertEqual(other_device.users.get(), other_user)
+
+    def test_authenticate_dep_enrollment_id_without_udid_aborts(self, post_event):
+        _, other_udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        session, _, serial_number = force_dep_enrollment_session(self.mbu)
+        response = self._put(
+            reverse("mdm_public:checkin"),
+            self._user_enrollment_authenticate_payload(other_udid, session),
+            session,
+        )
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "missing UDID or EnrollmentID in payload", serial_number=serial_number)
+
+    def test_authenticate_dep_replaced_logic_board(self, post_event):
+        # same serial number, new UDID
+        _, old_udid, serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        session, udid, _ = force_dep_enrollment_session(self.mbu, serial_number=serial_number)
+        response = self._put(
+            reverse("mdm_public:checkin"), self._authenticate_payload(udid, serial_number, session), session
+        )
+        self.assertEqual(response.status_code, 200)
+        self._assertSuccess(post_event, new_enrolled_device=True, reenrollment=False)
+        self.assertEqual(
+            set(EnrolledDevice.objects.filter(serial_number=serial_number).values_list("udid", flat=True)),
+            {old_udid, udid},
+        )
+
+    def test_authenticate_dep_enrolled_device_with_other_serial_number(self, post_event):
+        # the device used the MDM identity of another device before its own enrollment
+        old_session, udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        session, _, serial_number = force_dep_enrollment_session(self.mbu, device_udid=udid)
+        response = self._put(
+            reverse("mdm_public:checkin"), self._authenticate_payload(udid, serial_number, session), session
+        )
+        self.assertEqual(response.status_code, 200)
+        self._assertSuccess(post_event, new_enrolled_device=False, reenrollment=False)
+        old_session.enrolled_device.refresh_from_db()
+        self.assertEqual(old_session.enrolled_device.serial_number, serial_number)
+
+    def _user_enrollment_authenticate_payload(self, enrollment_id, session):
+        payload = self._authenticate_payload(None, None, session)
+        del payload["UDID"]
+        del payload["SerialNumber"]
+        payload["EnrollmentID"] = enrollment_id
+        return payload
+
+    def _authenticate_user_enrollment(self, enrollment_id):
+        session, _, _ = force_user_enrollment_session(self.mbu)
+        response = self._put(
+            reverse("mdm_public:checkin"),
+            self._user_enrollment_authenticate_payload(enrollment_id, session),
+            session,
+            serial_number="",
+        )
+        session.refresh_from_db()
+        return session, response
+
+    def test_authenticate_user_enrollment_existing_enrolled_device_aborts(self, post_event):
+        enrollment_id = get_random_string(12)
+        other_session, response = self._authenticate_user_enrollment(enrollment_id)
+        self.assertEqual(response.status_code, 200)
+        session, response = self._authenticate_user_enrollment(enrollment_id)
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "cannot overwrite existing enrolled device with user enrollment")
+        self.assertIsNone(session.enrolled_device)
+        self.assertEqual(EnrolledDevice.objects.get(enrollment_id=enrollment_id), other_session.enrolled_device)
+
+    def test_authenticate_user_enrollment_other_device_identifiers(self, post_event):
+        other_session, other_udid, other_serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        # enrolled before the prefix
+        other_user_session, other_enrollment_id, _ = force_user_enrollment_session(self.mbu, completed=True)
+        other_devices = [other_session.enrolled_device, other_user_session.enrolled_device]
+        for enrollment_id in (other_udid, other_serial_number, other_enrollment_id):
+            with self.subTest(enrollment_id=enrollment_id):
+                session, _, _ = force_user_enrollment_session(self.mbu)
+                tag = Tag.objects.create(name=get_random_string(12))
+                session.enrollment_secret.tags.add(tag)
+                payload = self._user_enrollment_authenticate_payload(enrollment_id, session)
+                payload["UDID"] = other_udid
+                response = self._put(reverse("mdm_public:checkin"), payload, session, serial_number="")
+                self.assertEqual(response.status_code, 200)
+                self._assertSuccess(post_event, new_enrolled_device=True, udid=None)
+                session.refresh_from_db()
+                self.assertNotIn(session.enrolled_device, other_devices)
+                self.assertEqual(session.enrolled_device.udid, f"UE-{enrollment_id}")
+                self.assertEqual(session.enrolled_device.serial_number, f"UE-{enrollment_id}")
+                self.assertEqual(MachineTag.objects.get(tag=tag).serial_number, f"UE-{enrollment_id}")
+
+    def test_authenticate_dep_after_user_enrollment_with_same_identifier(self, post_event):
+        # the user enrollment sent the UDID of a device that was not enrolled yet
+        session, udid, serial_number = force_dep_enrollment_session(self.mbu)
+        user_session, response = self._authenticate_user_enrollment(udid)
+        self.assertEqual(response.status_code, 200)
+        response = self._put(
+            reverse("mdm_public:checkin"), self._authenticate_payload(udid, serial_number, session), session
+        )
+        self.assertEqual(response.status_code, 200)
+        self._assertSuccess(post_event, new_enrolled_device=True, reenrollment=False)
+        session.refresh_from_db()
+        self.assertEqual(session.enrolled_device.udid, udid)
+        self.assertNotEqual(session.enrolled_device, user_session.enrolled_device)
+        session.enrolled_device.set_bootstrap_token(get_random_string(12).encode("utf-8"))
+        session.enrolled_device.save()
+        response = self._put(
+            reverse("mdm_public:checkin"),
+            {"EnrollmentID": udid, "MessageType": "GetBootstrapToken"},
+            user_session,
+            serial_number="",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(plistlib.loads(response.content)["BootstrapToken"], b"")
+
+    def test_user_enrollment_before_prefix_replaced_by_dep_enrollment_aborts(self, post_event):
+        user_session, udid, _ = force_user_enrollment_session(self.mbu, completed=True)
+        session, _, serial_number = force_dep_enrollment_session(self.mbu, device_udid=udid)
+        response = self._put(
+            reverse("mdm_public:checkin"), self._authenticate_payload(udid, serial_number, session), session
+        )
+        self.assertEqual(response.status_code, 200)
+        self._assertSuccess(post_event, new_enrolled_device=False, reenrollment=False)
+        response = self._put(
+            reverse("mdm_public:checkin"),
+            {"EnrollmentID": udid, "MessageType": "GetBootstrapToken"},
+            user_session,
+            serial_number="",
+        )
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "enrollment session enrolled device UDID mismatch")
+
+    def test_authenticate_user_enrollment_missing_enrollment_id_aborts(self, post_event):
+        session, _, _ = force_user_enrollment_session(self.mbu)
+        payload = self._user_enrollment_authenticate_payload(None, session)
+        del payload["EnrollmentID"]
+        payload["UDID"] = str(uuid.uuid4())
+        response = self._put(reverse("mdm_public:checkin"), payload, session, serial_number="")
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "missing UDID or EnrollmentID in payload")
+
     def test_device_channel_token_update_missing_awaiting_configuration_keeps_current(self, post_event):
         session, udid, serial_number = force_dep_enrollment_session(self.mbu, authenticated=True)
         session.enrolled_device.awaiting_configuration = True
@@ -1344,6 +1510,90 @@ class MDMViewsTestCase(TestCase):
         session.refresh_from_db()
         self.assertEqual(session.status, DEPEnrollmentSession.STARTED)
 
+    def test_user_channel_token_update_first_enrollment_started_aborts(self, post_event):
+        session, udid, _ = force_dep_enrollment_session(self.mbu)
+        response = self._put(
+            reverse("mdm_public:checkin"),
+            self._user_channel_token_update_payload(udid, session),
+            session,
+        )
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(
+            post_event,
+            "cannot complete enrollment session",
+            enrollment_session_status=DEPEnrollmentSession.STARTED,
+        )
+        self.assertFalse(EnrolledDevice.objects.filter(udid=udid).exists())
+
+    def test_device_channel_token_update_other_device_aborts(self, post_event):
+        other_session, other_udid, other_serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        other_push_magic = other_session.enrolled_device.push_magic
+        dep_session, _, dep_serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        user_session, _, user_serial_number = force_user_enrollment_session(self.mbu, completed=True)
+        enrolled_device_count = EnrolledDevice.objects.count()
+        for session, serial_number, cert_serial_number, ids in (
+            (dep_session, dep_serial_number, dep_serial_number, {"UDID": other_udid}),
+            # a copy of the MDM identity on a device that is not enrolled
+            (dep_session, dep_serial_number, dep_serial_number, {"UDID": str(uuid.uuid4())}),
+            (user_session, user_serial_number, "", {"EnrollmentID": other_serial_number}),
+        ):
+            with self.subTest(ids=ids):
+                payload = self._device_channel_token_update_payload(None, session)
+                del payload["UDID"]
+                response = self._put(
+                    reverse("mdm_public:checkin"), {**payload, **ids}, session, serial_number=cert_serial_number
+                )
+                self.assertEqual(response.status_code, 400)
+                self._assertAbort(
+                    post_event,
+                    "enrollment session enrolled device UDID mismatch",
+                    serial_number=serial_number,
+                    heartbeat=True,
+                )
+                self.assertEqual(EnrolledDevice.objects.count(), enrolled_device_count)
+                other_session.enrolled_device.refresh_from_db()
+                self.assertEqual(other_session.enrolled_device.push_magic, other_push_magic)
+
+    def test_device_channel_token_update_user_enrollment_keeps_identifiers(self, post_event):
+        user_session, enrollment_id, _ = force_user_enrollment_session(self.mbu, completed=True)
+        reenrollment_session = ReEnrollmentSession.objects.create_from_enrollment_session(user_session)
+        # the devices enrolled before the prefix have the EnrollmentID as UDID and serial number
+        for identifier in (enrollment_id, f"UE-{enrollment_id}"):
+            EnrolledDevice.objects.filter(enrollment_id=enrollment_id).update(
+                udid=identifier, serial_number=identifier
+            )
+            for session, cert_serial_number in ((user_session, ""), (reenrollment_session, identifier)):
+                with self.subTest(identifier=identifier, session=session):
+                    push_magic = get_random_string(12)
+                    payload = self._device_channel_token_update_payload(None, session, push_magic=push_magic)
+                    del payload["UDID"]
+                    payload["EnrollmentID"] = enrollment_id
+                    response = self._put(
+                        reverse("mdm_public:checkin"), payload, session, serial_number=cert_serial_number
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    self._assertSuccess(post_event, token_type="device", device_created=False)
+                    session.refresh_from_db()
+                    self.assertTrue(session.is_completed())
+                    self.assertEqual(session.enrolled_device.push_magic, push_magic)
+                    self.assertEqual(session.enrolled_device.udid, identifier)
+                    self.assertEqual(session.enrolled_device.serial_number, identifier)
+
+    def test_user_channel_token_update_other_device_user_aborts(self, post_event):
+        other_session, _, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        other_user = force_enrolled_user(other_session.enrolled_device)
+        session, udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        payload = self._user_channel_token_update_payload(udid, session)
+        payload["UserID"] = other_user.user_id
+        response = self._put(reverse("mdm_public:checkin"), payload, session)
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "enrolled user belongs to another device")
+        unchanged_user = other_session.enrolled_device.users.get()
+        self.assertEqual(unchanged_user, other_user)
+        self.assertEqual(unchanged_user.token.tobytes(), other_user.token)
+        self.assertEqual(unchanged_user.long_name, other_user.long_name)
+        self.assertFalse(session.enrolled_device.users.exists())
+
     def test_set_bootstrap_token_missing_awaiting_configuration_keeps_current(self, post_event):
         session, udid, serial_number = force_dep_enrollment_session(
             self.mbu, authenticated=True, completed=True
@@ -1404,6 +1654,13 @@ class MDMViewsTestCase(TestCase):
         self.assertEqual(data["BootstrapToken"], bootstrap_token)
 
     # checkin - declarative management
+
+    def test_get_bootstrap_token_no_enrolled_device_aborts(self, post_event):
+        session, udid, _ = force_dep_enrollment_session(self.mbu)
+        payload = {"UDID": udid, "MessageType": "GetBootstrapToken"}
+        response = self._put(reverse("mdm_public:checkin"), payload, session)
+        self.assertEqual(response.status_code, 400)
+        self._assertAbort(post_event, "enrollment session has no enrolled device")
 
     def test_declarative_management_no_blueprint_error(self, post_event):
         session, udid, serial_number = force_dep_enrollment_session(
@@ -3202,7 +3459,7 @@ class MDMViewsTestCase(TestCase):
         session, udid, serial_number = force_dep_enrollment_session(
             self.mbu, authenticated=True, completed=True
         )
-        payload = {}
+        payload = {"UDID": udid}
         response = self._put(reverse("mdm_public:connect"), payload, session)
         self.assertEqual(response.status_code, 400)
         self._assertAbort(post_event, "missing request status")
@@ -3211,7 +3468,7 @@ class MDMViewsTestCase(TestCase):
         session, udid, serial_number = force_dep_enrollment_session(
             self.mbu, authenticated=True, completed=True
         )
-        payload = {"Status": "yolo"}
+        payload = {"UDID": udid, "Status": "yolo"}
         response = self._put(reverse("mdm_public:connect"), payload, session)
         self.assertEqual(response.status_code, 400)
         self._assertAbort(post_event, "unknown request status")
@@ -3428,6 +3685,68 @@ class MDMViewsTestCase(TestCase):
         self.assertTrue(enrolled_device.last_seen_at > now)
         cmd.db_command.refresh_from_db()
         self.assertEqual(cmd.db_command.status, Command.Status.ACKNOWLEDGED)
+
+    def test_device_channel_connect_other_device_aborts(self, post_event):
+        session, _, serial_number = force_dep_enrollment_session(self.mbu, completed=True)
+        payload = {"UDID": str(uuid.uuid4()), "Status": "Idle"}
+        response = self._put(reverse("mdm_public:connect"), payload, session)
+        self.assertEqual(response.status_code, 400)
+        post_event.assert_called_once()
+        self._assertAbort(
+            post_event, "enrollment session enrolled device UDID mismatch", serial_number=serial_number
+        )
+
+    def test_connect_other_target_command_aborts(self, post_event):
+        session, udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        user = force_enrolled_user(session.enrolled_device)
+        other_user = force_enrolled_user(session.enrolled_device)
+        other_session, _, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        cmd_payload = plistlib.dumps({"RequestType": "ProfileList"}).decode("utf-8")
+        for target, user_id in (
+            (Target(other_session.enrolled_device), None),
+            (Target(other_session.enrolled_device, force_enrolled_user(other_session.enrolled_device)), user.user_id),
+            (Target(session.enrolled_device, other_user), user.user_id),
+        ):
+            with self.subTest(target=target):
+                cmd = CustomCommand.create_for_target(target, kwargs={"command": cmd_payload})
+                payload = {"UDID": udid, "Status": "Acknowledged", "CommandUUID": str(cmd.uuid)}
+                if user_id:
+                    payload["UserID"] = user_id
+                response = self._put(reverse("mdm_public:connect"), payload, session)
+                self.assertEqual(response.status_code, 400)
+                self._assertAbort(post_event, "command does not belong to target")
+                cmd.db_command.refresh_from_db()
+                self.assertIsNone(cmd.db_command.status)
+
+    def test_user_channel_connect_command_acknowledged(self, post_event):
+        session, udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        user = force_enrolled_user(session.enrolled_device)
+        cmd = CustomCommand.create_for_target(
+            Target(session.enrolled_device, user),
+            kwargs={"command": plistlib.dumps({"RequestType": "ProfileList"}).decode("utf-8")},
+        )
+        payload = {"UDID": udid, "UserID": user.user_id, "Status": "Acknowledged", "CommandUUID": str(cmd.uuid)}
+        response = self._put(reverse("mdm_public:connect"), payload, session)
+        self.assertEqual(response.status_code, 200)
+        cmd.db_command.refresh_from_db()
+        self.assertEqual(cmd.db_command.status, Command.Status.ACKNOWLEDGED)
+
+    def test_device_channel_connect_next_command_uses_the_updated_device(self, post_event):
+        session, udid, _ = force_dep_enrollment_session(self.mbu, completed=True)
+        self._add_blueprint(session)
+        response = self._put(reverse("mdm_public:connect"), {"UDID": udid, "Status": "Idle"}, session)
+        command = plistlib.loads(response.content)
+        self.assertEqual(command["Command"]["RequestType"], "DeviceInformation")
+        with open(os.path.join(os.path.dirname(__file__), "testdata/device_information.plist"), "rb") as f:
+            query_responses = plistlib.load(f)["QueryResponses"]
+        payload = {
+            "UDID": udid,
+            "Status": "Acknowledged",
+            "CommandUUID": command["CommandUUID"],
+            "QueryResponses": query_responses,
+        }
+        response = self._put(reverse("mdm_public:connect"), payload, session)
+        self.assertEqual(plistlib.loads(response.content)["Command"]["RequestType"], "SecurityInfo")
 
     def test_device_channel_connect_blocked(self, post_event):
         session, udid, serial_number = force_dep_enrollment_session(

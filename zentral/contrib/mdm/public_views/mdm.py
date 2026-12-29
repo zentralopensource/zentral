@@ -71,6 +71,7 @@ from zentral.contrib.mdm.models import (
     PushCertificate,
     ReEnrollmentSession,
     RequestStatus,
+    UserEnrollment,
     UserEnrollmentSession,
 )
 from zentral.contrib.mdm.payloads import substitute_variables
@@ -205,12 +206,35 @@ class MDMView(PostEventMixin, View):
         # IDs
         self.enrollment_id = self.payload.get("EnrollmentID")
         self.enrollment_user_id = self.payload.get("EnrollmentUserID")
-        self.udid = self.payload.get("UDID")
         self.user_id = self.payload.get("UserID")
+        enrolled_device = self.enrollment_session.enrolled_device
+        if isinstance(self.enrollment_session.get_enrollment(), UserEnrollment):
+            # Apple requires the EnrollmentID and forbids the UDID
+            if not self.enrollment_id:
+                self.abort("missing UDID or EnrollmentID in payload")
+            if enrolled_device and enrolled_device.enrollment_id == self.enrollment_id:
+                # not always prefixed: the UDID of an older enrolled device cannot change, its secrets depend on it
+                self.enrolled_device_udid = enrolled_device.udid
+            else:
+                # the prefix makes it different from the real UDIDs, because the device sends the EnrollmentID
+                self.enrolled_device_udid = f"UE-{self.enrollment_id}"
+        else:
+            self.enrolled_device_udid = self.udid = self.payload.get("UDID")
+            if not self.enrolled_device_udid:
+                self.abort("missing UDID or EnrollmentID in payload")
 
         if not self.serial_number:
-            self.serial_number = self.enrollment_id
-        self.enrolled_device_udid = self.udid or self.enrollment_id
+            # no serial number in the client certificate of a user enrollment
+            if enrolled_device:
+                self.serial_number = enrolled_device.serial_number
+            else:
+                # prefixed too, to make it different from the real serial numbers
+                self.serial_number = self.enrolled_device_udid
+
+        # verify enrolled device
+        if enrolled_device and enrolled_device.udid != self.enrolled_device_udid:
+            self.abort("enrollment session enrolled device UDID mismatch")
+
         self.enrolled_user_id = self.user_id or self.enrollment_user_id
         if self.enrolled_user_id:
             self.channel = Channel.USER
@@ -239,9 +263,6 @@ class MDMView(PostEventMixin, View):
         enrolled_device = self.enrollment_session.enrolled_device
         if not enrolled_device:
             self.abort("enrollment session has no enrolled device")
-        if enrolled_device.udid != self.enrolled_device_udid:
-            # should never happen
-            self.abort("enrollment session enrolled device UDID missmatch")
         return enrolled_device
 
     @cached_property
@@ -320,15 +341,28 @@ class CheckinView(MDMView):
         if self.certificate:
             enrolled_device_defaults.update(build_enrolled_device_cert_defaults(self.certificate))
 
-        # purge the installed artifacts and sent commands, if it is not a re-enrollment.
-        # Before the update, because the purge also resets the enrollment attributes of the defaults.
-        if not is_reenrollment:
-            existing_enrolled_device = EnrolledDevice.objects.filter(udid=self.enrolled_device_udid).first()
-            if existing_enrolled_device:
-                existing_enrolled_device.purge_state(full=True)
+        if isinstance(self.enrollment_session, UserEnrollmentSession):
+            # not issued for a known device, so only a new device is accepted
+            enrolled_device, created = EnrolledDevice.objects.get_or_create(udid=self.enrolled_device_udid,
+                                                                            defaults=enrolled_device_defaults)
+            if not created:
+                self.abort("cannot overwrite existing enrolled device with user enrollment")
+        else:
+            if not is_reenrollment:
+                # the enrollment secret of the session carries the UDID of the device it was issued for
+                udids = self.enrollment_session.enrollment_secret.udids or []
+                expected_udid = udids[0] if len(udids) == 1 else None
+                if self.enrolled_device_udid != expected_udid:
+                    self.abort("enrollment secret UDID mismatch")
 
-        enrolled_device, created = EnrolledDevice.objects.update_or_create(udid=self.enrolled_device_udid,
-                                                                           defaults=enrolled_device_defaults)
+                # purge the installed artifacts and sent commands.
+                # Before the update, because the purge also resets the enrollment attributes of the defaults.
+                existing_enrolled_device = EnrolledDevice.objects.filter(udid=self.enrolled_device_udid).first()
+                if existing_enrolled_device:
+                    existing_enrolled_device.purge_state(full=True)
+
+            enrolled_device, created = EnrolledDevice.objects.update_or_create(udid=self.enrolled_device_udid,
+                                                                               defaults=enrolled_device_defaults)
 
         # initial machine tagging
         if not is_reenrollment:
@@ -360,6 +394,9 @@ class CheckinView(MDMView):
     def do_token_update(self):
         self.get_push_certificate()
         self.get_certificate()
+        if not self.enrollment_session.enrolled_device:
+            self.abort("cannot complete enrollment session",
+                       enrollment_session_status=self.enrollment_session.status)
         awaiting_configuration = self.payload.get("AwaitingConfiguration")
         if awaiting_configuration is None:
             # Keep the current value: a TokenUpdate that omits AwaitingConfiguration must not clobber the
@@ -397,20 +434,14 @@ class CheckinView(MDMView):
         # Update enrollment session
         # a user channel token update carries no device token
         if not self.enrollment_session.is_completed() and enrolled_device.token:
-            try:
-                self.enrollment_session.set_completed_status(enrolled_device)
-            except EnrollmentSessionStatusError:
-                # report it instead of a 500
-                self.abort("cannot complete enrollment session",
-                           enrollment_session_status=self.enrollment_session.status)
+            self.enrollment_session.set_completed_status(enrolled_device)
 
         # enrolled user
         user_created = False
         if self.channel == Channel.USER and self.enrolled_user_id.upper() != "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF":
             # user channel and no shared ipad
             # see https://developer.apple.com/documentation/devicemanagement/tokenupdaterequest
-            enrolled_user_defaults = {"enrolled_device": enrolled_device,
-                                      "enrollment_id": self.enrollment_user_id,
+            enrolled_user_defaults = {"enrollment_id": self.enrollment_user_id,
                                       "long_name": self.payload.get("UserLongName"),
                                       "token": payload_token}
             # UserShortName is optional, and the column is not nullable
@@ -419,8 +450,12 @@ class CheckinView(MDMView):
                 enrolled_user_defaults["short_name"] = short_name
             enrolled_user, user_created = EnrolledUser.objects.update_or_create(
                 user_id=self.enrolled_user_id,
-                defaults=enrolled_user_defaults
+                defaults=enrolled_user_defaults,
+                create_defaults={"enrolled_device": enrolled_device, **enrolled_user_defaults},
             )
+            if enrolled_user.enrolled_device != enrolled_device:
+                # this also rolls back the update
+                self.abort("enrolled user belongs to another device")
         self.post_event("success",
                         token_type="user" if self.channel == Channel.USER else "device",
                         user_id=self.enrolled_user_id,
@@ -542,7 +577,14 @@ class ConnectView(MDMView):
         if command_uuid:
             command = get_command(self.channel, command_uuid)
             if command:
+                if (
+                    command.enrolled_device != self.enrolled_device
+                    or (command.enrolled_user and command.enrolled_user.user_id != self.enrolled_user_id)
+                ):
+                    self.abort("command does not belong to target")
                 command.process_response(self.payload, self.enrollment_session, self.meta_business_unit)
+                # the next command depends on what the response changed
+                self.enrolled_device.refresh_from_db()
         elif request_status == RequestStatus.IDLE:
             self.target.process_idle(self.request)
 

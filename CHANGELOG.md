@@ -694,6 +694,10 @@ A custom app must register its PBAC actions and resource types in its `pbac` mod
 
 ### Bug fixes
 
+An MDM device can act only for itself now. Zentral found the device, the user and the command of an MDM request with the `UDID`, `EnrollmentID`, `UserID` and `CommandUUID` that the device sent, and did not always compare them with the enrollment session of its certificate. So an enrolled device could take the place of another device, get its bootstrap token or its FileVault recovery key, and answer its commands. Zentral refuses these requests now, and the `mdm_request` event gives the reason. This also stops a Mac that received a copy of the MDM identity of another Mac: it must enroll again.
+
+The UDID and the serial number of a new user enrollment are `UE-` and its `EnrollmentID` now. Apple does not give the UDID and the serial number of the device in a user enrollment, so Zentral used the `EnrollmentID` for both. A device could send the serial number of another machine and get its tags on it, or send the UDID of a Mac that was not enrolled yet and act for this Mac after its enrollment. The devices that are already enrolled keep their UDID and their serial number.
+
 The web requests do not use the read-only database (`POSTGRES_RO_HOST`) anymore. It inherited `ATOMIC_REQUESTS` from the default database, so each request opened a transaction on it and checked its connection with a query, although only the inventory exports read from it. While the read replica was unavailable — a reboot, a maintenance, a failure — every request waited, the health check included, and the whole web tier stopped answering. Behind an RDS Proxy, a request could wait up to the borrow timeout of the proxy. The inventory exports still read from the read-only database, in their own transactions.
 
 The SCIM user and group lists use the `startIndex` and `count` parameters now, and `itemsPerPage` gives the number of resources in the page. Before, a list always gave the first 100 resources.
