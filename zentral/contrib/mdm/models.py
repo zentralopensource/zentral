@@ -1727,6 +1727,9 @@ class MDMEnrollment(models.Model):
         d.update(self.enrollment_secret.serialize_for_event())
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"meta_business_unit": [(self.enrollment_secret.meta_business_unit_id,)]}
+
 
 # OTA Enrollment
 

@@ -51,6 +51,9 @@ class Tenant(models.Model):
             'updated_at': self.updated_at,
         }
 
+    def linked_objects_keys_for_event(self):
+        return {"meta_business_unit": [(self.business_unit.meta_business_unit_id,)]}
+
     # Secrets
 
     def set_client_secret(self, client_secret):

@@ -314,7 +314,7 @@ def start_multipart_upload(upload, artifact, storage):
     upload.part_size = MULTIPART_PART_SIZE
 
 
-def build_download_response(request, upload):
+def build_download_response(request, upload, configuration):
     """The download of a collected artifact, for the console and for the API.
 
     A redirect to a signed URL, or the file of the file system storage. Each download posts an event.
@@ -336,7 +336,7 @@ def build_download_response(request, upload):
     if stored is None:
         # expected: the bucket rule deletes objects, and the rows stay
         raise Http404
-    post_turbo_artifact_downloaded_event(request, upload)
+    post_turbo_artifact_downloaded_event(request, upload, configuration)
     filename = os.path.basename(upload.key)
     if file_storage_has_signed_urls(storage):
         return HttpResponseRedirect(generate_presigned_get(upload.key, filename, storage))

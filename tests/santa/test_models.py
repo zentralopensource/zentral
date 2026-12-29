@@ -306,3 +306,12 @@ class SantaRuleURLTestCase(TestCase):
                               configuration=rule.configuration)
         self.assertTrue(form.is_valid())
         self.assertEqual(list(form.get_queryset()), [rule])
+
+
+class SantaLinkedObjectsKeysTestCase(TestCase):
+    def test_voting_group(self):
+        configuration = force_configuration()
+        _, realm_user = force_realm_user()
+        voting_group = force_voting_group(configuration, realm_user)
+        self.assertEqual(voting_group.linked_objects_keys_for_event(),
+                         {"santa_configuration": ((configuration.pk,),)})

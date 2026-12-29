@@ -132,7 +132,8 @@ class Enrollment(BaseEnrollment):
 
     def linked_objects_keys_for_event(self):
         # the events of an enrollment are also on the page of its configuration
-        return {"munki_configuration": ((self.configuration_id,),)}
+        return {"munki_configuration": ((self.configuration_id,),),
+                **super().linked_objects_keys_for_event()}
 
 
 class EnrolledMachine(models.Model):

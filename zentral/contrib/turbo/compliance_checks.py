@@ -77,11 +77,12 @@ class TurboScript(BaseComplianceCheck):
     def get_redirect_url(self):
         return self.script.get_absolute_url()
 
-    def build_status_updated_event(self, script, serial_number, status, status_time, previous_status):
+    def build_status_updated_event(self, script, configuration, serial_number,
+                                   status, status_time, previous_status):
         # the definition is passed in rather than read from self.script so the results hot path doesn't
         # pay a per-event query to dereference it
         return TurboScriptComplianceCheckStatusUpdated.build(
-            script, serial_number, status, status_time, previous_status)
+            script, configuration, serial_number, status, status_time, previous_status)
 
 
 register_compliance_check_class(TurboScript)
@@ -111,11 +112,12 @@ class TurboMSCPCheck(BaseComplianceCheck):
     def get_redirect_url(self):
         return self.mscp_check.get_absolute_url()
 
-    def build_status_updated_event(self, mscp_check, serial_number, status, status_time, previous_status):
+    def build_status_updated_event(self, mscp_check, configuration, serial_number,
+                                   status, status_time, previous_status):
         # the definition is passed in rather than read from self.mscp_check so the results hot path
         # doesn't pay a per-event query to dereference it
         return TurboMSCPCheckComplianceCheckStatusUpdated.build(
-            mscp_check, serial_number, status, status_time, previous_status)
+            mscp_check, configuration, serial_number, status, status_time, previous_status)
 
 
 register_compliance_check_class(TurboMSCPCheck)

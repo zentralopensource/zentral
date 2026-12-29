@@ -137,7 +137,10 @@ class OIDCAPITokenExchangeViewTestCase(ZentralAPITestCase):
             }
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_api_token": [str(api_token.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_api_token": [str(api_token.pk)],
+                          "accounts_user": [str(self.service_account.pk)],
+                          "auth_group": [str(self.group.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])
 
     @patch("accounts.serializers.verify_jws_with_discovery")

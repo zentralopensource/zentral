@@ -163,7 +163,8 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
                      "hashed_key": api_token.hashed_key
                  }
               }},
-            {"accounts_api_token": [str(api_token.pk)]},
+            {"accounts_api_token": [str(api_token.pk)],
+             "accounts_user": [str(api_token.user.pk)]},
             post_event)
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
@@ -200,7 +201,8 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
                      "hashed_key": api_token.hashed_key
                  }
               }},
-            {"accounts_api_token": [str(api_token.pk)]},
+            {"accounts_api_token": [str(api_token.pk)],
+             "accounts_user": [str(api_token.user.pk)]},
             post_event)
 
     # update API token
@@ -282,7 +284,8 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
                  },
                  "prev_value": token.serialize_for_event()
               }},
-            {"accounts_api_token": [str(api_token.pk)]},
+            {"accounts_api_token": [str(api_token.pk)],
+             "accounts_user": [str(api_token.user.pk)]},
             post_event)
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
@@ -323,7 +326,8 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
                  },
                  "prev_value": token.serialize_for_event()
               }},
-            {"accounts_api_token": [str(api_token.pk)]},
+            {"accounts_api_token": [str(api_token.pk)],
+             "accounts_user": [str(api_token.user.pk)]},
             post_event)
 
     # delete API token
@@ -408,7 +412,9 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_api_token": [str(token.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_api_token": [str(token.pk)],
+                          "accounts_user": [str(token.user.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
@@ -436,7 +442,9 @@ class APITokenViewsTestCase(TestCase, LoginCase, EventAssertions):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_api_token": [str(token.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_api_token": [str(token.pk)],
+                          "accounts_user": [str(token.user.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])
 
     # until the delegated administration, a superuser makes the tokens of a service account

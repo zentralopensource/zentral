@@ -141,16 +141,17 @@ class BaseTurboComplianceCheckStatusUpdated(BaseTurboEvent):
     linked_object_key = None
 
     @classmethod
-    def build(cls, definition, serial_number, status, status_time, previous_status):
+    def build(cls, definition, configuration, serial_number, status, status_time, previous_status):
         payload = definition.compliance_check.serialize_for_event()
         payload[cls.payload_key] = {"pk": str(definition.pk)}
+        payload["configuration"] = configuration.serialize_for_event(keys_only=True)
         payload["status"] = status.name
         if previous_status is not None:
             payload["previous_status"] = previous_status.name
         return cls(EventMetadata(machine_serial_number=serial_number, created_at=status_time), payload)
 
     def get_linked_objects_keys(self):
-        keys = {}
+        keys = super().get_linked_objects_keys()
         cc_pk = self.payload.get("pk")
         if cc_pk:
             keys["compliance_check"] = [(cc_pk,)]
@@ -201,12 +202,13 @@ def post_turbo_enrollment_event(request, serial_number, enrollment, action):
     TurboEnrollmentEvent(metadata, _add_enrollment_keys(enrollment, {"action": action})).post()
 
 
-def post_turbo_artifact_downloaded_event(request, upload):
+def post_turbo_artifact_downloaded_event(request, upload, configuration):
     metadata = EventMetadata(
         machine_serial_number=upload.serial_number,
         request=EventRequest.build_from_request(request),
     )
     payload = {
+        "configuration": configuration.serialize_for_event(keys_only=True),
         "schedule": {"mode": upload.schedule_mode, "pk": str(upload.schedule_pk)},
         "artifact": upload.artifact,
         "upload": {"pk": str(upload.pk), "size": upload.size, "sha256": upload.sha256},

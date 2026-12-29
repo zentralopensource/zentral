@@ -292,7 +292,9 @@ class MDMOTAEnrollmentsAPIViewsTestCase(TestCase, LoginCase, RequestCase):
              }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"mdm_ota_enrollment": [str(oe.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"mdm_ota_enrollment": [str(oe.pk)],
+                          "meta_business_unit": [str(oe.enrollment_secret.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["mdm", "zentral"])
 
     # update OTA enrollment
@@ -401,7 +403,9 @@ class MDMOTAEnrollmentsAPIViewsTestCase(TestCase, LoginCase, RequestCase):
              }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"mdm_ota_enrollment": [str(oe.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"mdm_ota_enrollment": [str(oe.pk)],
+                          "meta_business_unit": [str(oe.enrollment_secret.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["mdm", "zentral"])
 
     # delete software update enforcement
@@ -445,5 +449,7 @@ class MDMOTAEnrollmentsAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"mdm_ota_enrollment": [str(oe.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"mdm_ota_enrollment": [str(oe.pk)],
+                          "meta_business_unit": [str(oe.enrollment_secret.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["mdm", "zentral"])

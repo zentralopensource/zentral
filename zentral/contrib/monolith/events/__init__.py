@@ -62,10 +62,11 @@ def post_monolith_sync_catalogs_request(request, repository):
         metadata,
         {"repository": repository.serialize_for_event(keys_only=True)}
     )
+    event.metadata.add_objects(repository.linked_objects_keys_for_event())
     event.post()
 
 
-def post_monolith_cache_server_update_request(request, cache_server=None, errors=None):
+def post_monolith_cache_server_update_request(request, manifest, cache_server=None, errors=None):
     event_class = MonolithUpdateCacheServerRequestEvent
     event_request = EventRequest.build_from_request(request)
     metadata = EventMetadata(request=event_request)
@@ -77,6 +78,8 @@ def post_monolith_cache_server_update_request(request, cache_server=None, errors
         payload = {"errors": {attr: ", ".join(err) for attr, err in errors.items()}}
         payload["status"] = 1
     event = event_class(metadata, payload)
+    event.metadata.add_objects({"monolith_manifest": [(manifest.pk,)],
+                                **manifest.linked_objects_keys_for_event()})
     event.post()
 
 

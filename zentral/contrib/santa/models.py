@@ -1228,6 +1228,9 @@ class VotingGroup(models.Model):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"santa_configuration": ((self.configuration.pk,),)}
+
 
 class Enrollment(BaseEnrollment):
     configuration = models.ForeignKey(Configuration, on_delete=models.CASCADE)
@@ -1244,7 +1247,8 @@ class Enrollment(BaseEnrollment):
         return enrollment_dict
 
     def linked_objects_keys_for_event(self):
-        return {"santa_configuration": ((self.configuration.pk,),)}
+        return {"santa_configuration": ((self.configuration.pk,),),
+                **super().linked_objects_keys_for_event()}
 
 
 def comparable_santa_version(santa_version):

@@ -75,7 +75,9 @@ class RemoveExpiredAPITokenCmdTestCase(TestCase, EventAssertions):
 
         self.assert_events_published(1, callbacks, post_event)
         self.assert_is_audit_event(
-            expected_event_payload, {"accounts_api_token": [str(token.pk)]}, post_event
+            expected_event_payload,
+            {"accounts_api_token": [str(token.pk)], "accounts_user": [str(user.pk)]},
+            post_event
         )
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
@@ -113,13 +115,13 @@ class RemoveExpiredAPITokenCmdTestCase(TestCase, EventAssertions):
         self.assert_events_published(2, callbacks, post_event)
         self.assert_is_audit_event(
             expected_event_payload(token1),
-            {"accounts_api_token": [str(token1.pk)]},
+            {"accounts_api_token": [str(token1.pk)], "accounts_user": [str(user.pk)]},
             post_event,
             expected_order=0,
         )
         self.assert_is_audit_event(
             expected_event_payload(token2),
-            {"accounts_api_token": [str(token2.pk)]},
+            {"accounts_api_token": [str(token2.pk)], "accounts_user": [str(user.pk)]},
             post_event,
             expected_order=1,
         )

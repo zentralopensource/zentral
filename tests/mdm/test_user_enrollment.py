@@ -31,6 +31,10 @@ class TestUserEnrollment(TestCase):
         enrollment.delete()
         self.assertFalse(UserEnrollment.objects.filter(pk=enrollment_pk).exists())
 
+    def test_user_enrollment_linked_objects_keys(self):
+        enrollment = force_user_enrollment(self.mbu)
+        self.assertEqual(enrollment.linked_objects_keys_for_event(), {"meta_business_unit": [(self.mbu.pk,)]})
+
     def test_create_user_enrollment_session_no_managed_apple_id(self):
         enrollment = force_user_enrollment(self.mbu, self.realm)
         session = UserEnrollmentSession.objects.create_from_user_enrollment(enrollment)

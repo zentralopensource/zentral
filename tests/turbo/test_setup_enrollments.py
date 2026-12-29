@@ -62,6 +62,7 @@ class TurboSetupEnrollmentsTestCase(TurboSetupTestCase):
         self.assertEqual(metadata["objects"], {
             "turbo_enrollment": [str(enrollment.pk)],
             "turbo_configuration": [str(configuration.pk)],
+            "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)],
         })
 
     # bump enrollment version
@@ -108,6 +109,7 @@ class TurboSetupEnrollmentsTestCase(TurboSetupTestCase):
         self.assertEqual(metadata["objects"], {
             "turbo_enrollment": [str(enrollment.pk)],
             "turbo_configuration": [str(enrollment.configuration.pk)],
+            "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)],
         })
 
     def test_bump_enrollment_version_distributor_404(self):
@@ -161,6 +163,7 @@ class TurboSetupEnrollmentsTestCase(TurboSetupTestCase):
         self.assertEqual(metadata["objects"], {
             "turbo_enrollment": [str(pk)],
             "turbo_configuration": [str(configuration.pk)],
+            "meta_business_unit": [str(self.mbu.pk)],
         })
 
     def test_delete_enrollment_distributor_404(self):

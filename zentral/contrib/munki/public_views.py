@@ -79,6 +79,7 @@ class EnrollView(View):
 
             # post event
             post_munki_enrollment_event(serial_number, user_agent, ip,
+                                        enrolled_machine.enrollment.configuration,
                                         {'action': "enrollment" if enrolled_machine_created else "re-enrollment"})
             return JsonResponse({"token": enrolled_machine.token})
 
@@ -137,6 +138,7 @@ class JobDetailsView(BaseView):
         post_munki_request_event(
             self.machine_serial_number,
             self.user_agent, self.ip,
+            self.enrollment.configuration,
             request_type="job_details",
             enrollment={"pk": self.enrollment.pk}
         )
@@ -219,7 +221,7 @@ class JobDetailsView(BaseView):
                     response_d['script_checks'].append(serialize_script_check_for_job(script_check))
 
                 # delete machine status for compliance checks not in scope
-                prune_out_of_scope_machine_statuses(self.machine_serial_number, in_scope_cc_ids)
+                prune_out_of_scope_machine_statuses(self.machine_serial_number, configuration, in_scope_cc_ids)
 
         # record the preflight. This is the only writer of last_preflight_at, and the only place a
         # MunkiState row is created before a machine has ever posted a postflight — without it, a machine
@@ -332,6 +334,7 @@ class PostJobView(BaseView):
             munki_request_event_kwargs["script_check_result_count"] = len(script_check_results)
             update_machine_munki_script_check_statuses(
                 self.machine_serial_number,
+                self.enrollment.configuration,
                 script_check_results,
                 request_time
             )
@@ -364,12 +367,14 @@ class PostJobView(BaseView):
         post_munki_request_event(
             self.machine_serial_number,
             self.user_agent, self.ip,
+            self.enrollment.configuration,
             **munki_request_event_kwargs
         )
 
         post_munki_events(
             self.machine_serial_number,
             self.user_agent, self.ip,
+            self.enrollment.configuration,
             (r for _, _, r in reports)
         )
 

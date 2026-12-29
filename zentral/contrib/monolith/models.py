@@ -161,6 +161,11 @@ class Repository(models.Model):
             })
         return d
 
+    def linked_objects_keys_for_event(self):
+        if not self.meta_business_unit_id:
+            return {}
+        return {"meta_business_unit": [(self.meta_business_unit_id,)]}
+
     def _get_BACKEND_kwargs(self, backend):
         if self.backend == backend:
             return self.get_backend_kwargs()
@@ -241,6 +246,10 @@ class Catalog(models.Model):
                 d["archived_at"] = self.archived_at.isoformat()
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"monolith_repository": [(self.repository.pk,)],
+                **self.repository.linked_objects_keys_for_event()}
+
 
 class PkgInfoCategoryManager(models.Manager):
     def for_upload(self):
@@ -267,6 +276,10 @@ class PkgInfoCategory(models.Model):
         if not keys_only:
             d["created_at"] = self.created_at.isoformat()
         return d
+
+    def linked_objects_keys_for_event(self):
+        return {"monolith_repository": [(self.repository.pk,)],
+                **self.repository.linked_objects_keys_for_event()}
 
 
 class PkgInfoNameManager(models.Manager):
@@ -578,7 +591,9 @@ class PkgInfo(models.Model):
         return {"munki_pkginfo_name": ((self.name.name,),),
                 "munki_pkginfo": ((self.name.name, self.version),),
                 "monolith_pkg_info_name": [(self.name.pk,)],
-                "monolith_repository": [(self.repository.pk,)]}
+                "monolith_catalog": [(catalog.pk,) for catalog in self.catalogs.all()],
+                "monolith_repository": [(self.repository.pk,)],
+                **self.repository.linked_objects_keys_for_event()}
 
 
 @dataclass
@@ -741,6 +756,11 @@ class SubManifest(models.Model):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        if not self.meta_business_unit_id:
+            return {}
+        return {"meta_business_unit": [(self.meta_business_unit_id,)]}
+
 
 def filter_sub_manifest_data_dict(smd, serial_number, tag_names):
     # a built sub manifest also holds the featured items and the conditions, which carry no options
@@ -876,7 +896,8 @@ class SubManifestPkgInfo(models.Model):
 
     def linked_objects_keys_for_event(self):
         return {"monolith_sub_manifest": [(self.sub_manifest.pk,)],
-                "monolith_pkg_info_name": [(self.pkg_info_name.pk,)]}
+                "monolith_pkg_info_name": [(self.pkg_info_name.pk,)],
+                **self.sub_manifest.linked_objects_keys_for_event()}
 
 
 def attachment_path(instance, filename):
@@ -1207,6 +1228,9 @@ class Manifest(models.Model):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"meta_business_unit": [(self.meta_business_unit_id,)]}
+
 
 class ManifestCatalog(models.Model):
     manifest = models.ForeignKey(Manifest, on_delete=models.CASCADE)
@@ -1228,6 +1252,10 @@ class ManifestCatalog(models.Model):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"monolith_manifest": [(self.manifest.pk,)],
+                **self.manifest.linked_objects_keys_for_event()}
+
 
 class ManifestSubManifest(models.Model):
     manifest = models.ForeignKey(Manifest, on_delete=models.CASCADE)
@@ -1248,6 +1276,10 @@ class ManifestSubManifest(models.Model):
             "tags": [t.serialize_for_event(keys_only=True) for t in self.tags.all()]
         })
         return d
+
+    def linked_objects_keys_for_event(self):
+        return {"monolith_manifest": [(self.manifest.pk,)],
+                **self.manifest.linked_objects_keys_for_event()}
 
 
 def enrollment_package_path(instance, filename):
@@ -1332,6 +1364,10 @@ class ManifestEnrollmentPackage(models.Model):
                                                          "manifest": {"pk": self.manifest.pk,
                                                                       "name": str(self.manifest)}}}
 
+    def linked_objects_keys_for_event(self):
+        return {"monolith_manifest": [(self.manifest.pk,)],
+                **self.manifest.linked_objects_keys_for_event()}
+
 
 # Cache server
 
@@ -1390,6 +1426,10 @@ class Enrollment(BaseEnrollment):
         enrollment_dict.update({"manifest": {"pk": self.manifest.pk,
                                              "name": str(self.manifest)}})
         return enrollment_dict
+
+    def linked_objects_keys_for_event(self):
+        return {"monolith_manifest": [(self.manifest_id,)],
+                **super().linked_objects_keys_for_event()}
 
     def get_absolute_url(self):
         return "{}#enrollment_{}".format(reverse("monolith:manifest", args=(self.manifest.pk,)), self.pk)

@@ -278,3 +278,32 @@ class InventoryModelsTestCase(TestCase):
              ('1 machine', f'/inventory/?tag={tag.id}'),
              ('1 software update enforcement', None)]
         )
+
+    # linked objects of the audit events
+
+    def test_taxonomy_linked_objects_keys(self):
+        mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        for meta_business_unit, expected_keys in ((None, {}),
+                                                  (mbu, {"meta_business_unit": [(mbu.pk,)]})):
+            with self.subTest(meta_business_unit=meta_business_unit):
+                taxonomy = Taxonomy.objects.create(name=get_random_string(12), meta_business_unit=meta_business_unit)
+                self.assertEqual(taxonomy.linked_objects_keys_for_event(), expected_keys)
+
+    def test_tag_linked_objects_keys(self):
+        mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        taxonomy_mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        taxonomy = Taxonomy.objects.create(name=get_random_string(12), meta_business_unit=taxonomy_mbu)
+        for kwargs, expected_keys in (
+            ({}, {}),
+            ({"meta_business_unit": mbu},
+             {"meta_business_unit": [(mbu.pk,)]}),
+            ({"taxonomy": taxonomy},
+             {"taxonomy": [(taxonomy.pk,)],
+              "meta_business_unit": [(taxonomy_mbu.pk,)]}),
+            ({"taxonomy": taxonomy, "meta_business_unit": mbu},
+             {"taxonomy": [(taxonomy.pk,)],
+              "meta_business_unit": [(taxonomy_mbu.pk,), (mbu.pk,)]}),
+        ):
+            with self.subTest(kwargs=kwargs):
+                tag = Tag.objects.create(name=get_random_string(12), **kwargs)
+                self.assertEqual(tag.linked_objects_keys_for_event(), expected_keys)

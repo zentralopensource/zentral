@@ -141,7 +141,8 @@ class Enrollment(BaseEnrollment):
 
     def linked_objects_keys_for_event(self):
         # the events of an enrollment are also on the page of its configuration
-        return {"turbo_configuration": [(self.configuration_id,)]}
+        return {"turbo_configuration": [(self.configuration_id,)],
+                **super().linked_objects_keys_for_event()}
 
     def can_be_updated(self):
         return Enrollment.objects.can_be_updated().filter(pk=self.pk).exists()

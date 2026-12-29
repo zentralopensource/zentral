@@ -22,8 +22,9 @@ class ResultsBatch:
     """Accumulates one agent results POST and commits it: the per-machine job statuses, the compliance
     (cc) statuses (latest run wins per check, N/A dropped), the tag decisions and the machine-wide event."""
 
-    def __init__(self, serial_number):
+    def __init__(self, serial_number, configuration):
         self.serial_number = serial_number
+        self.configuration = configuration
         self.event_results = []      # wire refs, in receipt order
         self._job_statuses = {}      # (model, pk) -> tracker row, flushed once at commit
         self._result_version_at = {}  # (model, pk) -> ran_at that set last_result_version (latest run wins)
@@ -160,7 +161,8 @@ class ResultsBatch:
             definition = self._cc_definitions[machine_status.compliance_check_id]
             status_time = status_time_by_cc_pk.get(machine_status.compliance_check_id)
             definition.compliance_check.loaded_compliance_check.build_status_updated_event(
-                definition, self.serial_number, Status.OUT_OF_SCOPE, status_time, previous_status).post()
+                definition, self.configuration, self.serial_number,
+                Status.OUT_OF_SCOPE, status_time, previous_status).post()
         MachineStatus.objects.filter(
             serial_number=self.serial_number, compliance_check__in=list(cc_out_of_scope)).delete()
 
@@ -179,7 +181,8 @@ class ResultsBatch:
                 definition = self._cc_definitions[compliance_check_pk]
                 status_time = status_time_by_pk.get(compliance_check_pk) or max_cc_status_time
                 definition.compliance_check.loaded_compliance_check.build_status_updated_event(
-                    definition, self.serial_number, status, status_time, previous_status).post()
+                    definition, self.configuration, self.serial_number,
+                    status, status_time, previous_status).post()
 
     def _apply_tags(self, request):
         # apply the batch's tagging once, each tag following its latest run

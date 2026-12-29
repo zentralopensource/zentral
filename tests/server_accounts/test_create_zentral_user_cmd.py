@@ -64,11 +64,15 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
               }
         }
 
-    def _user_metadata_object(self, user):
-        return {"accounts_user": [str(user.pk)]}
+    def _user_metadata_object(self, user, role=None):
+        objects = {"accounts_user": [str(user.pk)]}
+        if role:
+            objects["auth_group"] = [str(role.pk)]
+        return objects
 
-    def _api_token_metadata_object(self, user):
-        return {"accounts_api_token": [str(user.apitoken_set.first().pk)]}
+    def _api_token_metadata_object(self, user, role=None):
+        return {"accounts_api_token": [str(user.apitoken_set.first().pk)],
+                **self._user_metadata_object(user, role)}
 
     def call_command(self, *args, **kwargs):
         out = StringIO()
@@ -480,7 +484,7 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_service_account_with_aware_api_token_expiry_json(self, post_event):
-        Group.objects.create(name="Editor")
+        group = Group.objects.create(name="Editor")
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
             result = json.loads(self.call_command("yolo", "fomo@example.com",
                                                   "--service-account", "--role", "Editor",
@@ -496,12 +500,12 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
         self.assert_events_published(2, callbacks, post_event)
         self.assert_is_audit_event(
             self._create_expected_user_created_event_serialization(user),
-            self._user_metadata_object(user),
+            self._user_metadata_object(user, group),
             post_event
         )
         self.assert_is_audit_event(
             self._create_expected_api_token_created_event_serialization(user),
-            self._api_token_metadata_object(user),
+            self._api_token_metadata_object(user, group),
             post_event,
             expected_order=1
         )
@@ -623,12 +627,12 @@ class CreateZentralUserTestCase(TestCase, EventAssertions):
         self.assert_events_published(2, callbacks, post_event)
         self.assert_is_audit_event(
             self._create_expected_user_created_event_serialization(user),
-            self._user_metadata_object(user),
+            self._user_metadata_object(user, group),
             post_event
         )
         self.assert_is_audit_event(
             self._create_expected_api_token_created_event_serialization(user),
-            self._api_token_metadata_object(user),
+            self._api_token_metadata_object(user, group),
             post_event,
             expected_order=1
         )

@@ -79,7 +79,7 @@ class UpdateCacheServer(APIView):
         try:
             serializer.is_valid(raise_exception=True)
         except ValidationError as e:
-            post_monolith_cache_server_update_request(request, errors=e.detail)
+            post_monolith_cache_server_update_request(request, manifest, errors=e.detail)
             raise
         defaults = serializer.data.copy()
         name = defaults.pop("name")
@@ -90,7 +90,7 @@ class UpdateCacheServer(APIView):
             name=name,
             defaults=defaults
         )
-        post_monolith_cache_server_update_request(request, cache_server=cache_server)
+        post_monolith_cache_server_update_request(request, manifest, cache_server=cache_server)
         return Response({"status": 0})
 
 

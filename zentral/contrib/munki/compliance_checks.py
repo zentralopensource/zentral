@@ -88,7 +88,7 @@ class MunkiScriptCheck(BaseComplianceCheck):
 register_compliance_check_class(MunkiScriptCheck)
 
 
-def update_machine_munki_script_check_statuses(serial_number, results, status_time):
+def update_machine_munki_script_check_statuses(serial_number, configuration, results, status_time):
     sc_d = {
         sc.pk: sc for sc in
         ScriptCheck.objects.select_related("compliance_check").filter(pk__in=[r["pk"] for r in results])
@@ -125,7 +125,7 @@ def update_machine_munki_script_check_statuses(serial_number, results, status_ti
         if compliance_check_pk:
             script_check = cc_d[compliance_check_pk]
             events.append(MunkiScriptCheckStatusUpdated.build_update(
-                script_check,
+                script_check, configuration,
                 serial_number, status, status_time, previous_status
             ))
         else:
@@ -142,14 +142,14 @@ def update_machine_munki_script_check_statuses(serial_number, results, status_ti
         transaction.on_commit(lambda: post_events())
 
 
-def prune_out_of_scope_machine_statuses(serial_number, in_scope_cc_ids):
+def prune_out_of_scope_machine_statuses(serial_number, configuration, in_scope_cc_ids):
     events = []
     for machine_status in (MachineStatus.objects.select_related("compliance_check__script_check")
                                                 .filter(serial_number=serial_number,
                                                         compliance_check__script_check__isnull=False)
                                                 .exclude(compliance_check__pk__in=in_scope_cc_ids)):
         events.append(MunkiScriptCheckStatusUpdated.build_update(
-            machine_status.compliance_check.script_check,
+            machine_status.compliance_check.script_check, configuration,
             serial_number,
             Status.OUT_OF_SCOPE, naive_utcnow(),
             Status(machine_status.status)

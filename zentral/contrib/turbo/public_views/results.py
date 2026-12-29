@@ -27,7 +27,7 @@ class ResultsView(BaseEnrolledMachinePostView):
         for rejected in serializer.rejected:
             logger.warning("Turbo results from %s: rejected result entry %d: %s",
                            self.serial_number, rejected["index"], rejected["errors"])
-        batch = ResultsBatch(self.serial_number)
+        batch = ResultsBatch(self.serial_number, self.configuration)
         accepted, skipped = self._process(serializer.validated_data["results"], batch)
         batch.commit(self.request)
         self.request_event_payload = {"result_counts": batch.result_counts}

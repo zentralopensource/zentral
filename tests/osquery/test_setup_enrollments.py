@@ -90,7 +90,8 @@ class OsquerySetupEnrollmentsViewsTestCase(TestCase, LoginCase):
                          {"pk": configuration.pk, "name": configuration.name})
         self.assertEqual(metadata["objects"],
                          {"osquery_enrollment": [str(enrollment.pk)],
-                          "osquery_configuration": [str(configuration.pk)]})
+                          "osquery_configuration": [str(configuration.pk)],
+                          "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)]})
 
     @patch("zentral.contrib.osquery.releases.requests.get")
     def test_create_enrollment_view_get_osquery_versions_error_post(self, requests_get):
@@ -149,7 +150,8 @@ class OsquerySetupEnrollmentsViewsTestCase(TestCase, LoginCase):
         self.assertEqual(payload["object"]["new_value"]["version"], version + 1)
         self.assertEqual(metadata["objects"],
                          {"osquery_enrollment": [str(enrollment.pk)],
-                          "osquery_configuration": [str(enrollment.configuration.pk)]})
+                          "osquery_configuration": [str(enrollment.configuration.pk)],
+                          "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)]})
 
     # delete enrollment
 
@@ -188,7 +190,8 @@ class OsquerySetupEnrollmentsViewsTestCase(TestCase, LoginCase):
         _, metadata = assert_audit_event(self, post_event, "deleted", enrollment, prev_value=prev_value)
         self.assertEqual(metadata["objects"],
                          {"osquery_enrollment": [str(enrollment.pk)],
-                          "osquery_configuration": [str(enrollment.configuration.pk)]})
+                          "osquery_configuration": [str(enrollment.configuration.pk)],
+                          "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)]})
 
     def test_delete_enrollment_distributor_404(self):
         enrollment = self._force_enrollment()

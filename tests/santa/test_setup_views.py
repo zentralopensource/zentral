@@ -639,7 +639,8 @@ class SantaSetupViewsTestCase(TestCase, LoginCase):
         payload, metadata = assert_audit_event(self, post_event, "created", enrollment)
         self.assertEqual(metadata["objects"],
                          {"santa_enrollment": [str(enrollment.pk)],
-                          "santa_configuration": [str(configuration.pk)]})
+                          "santa_configuration": [str(configuration.pk)],
+                          "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)]})
         self.assertEqual(payload["object"]["new_value"]["version"], 1)
         self.assertEqual(payload["object"]["new_value"]["configuration"],
                          {"pk": configuration.pk, "name": configuration.name})
@@ -786,7 +787,8 @@ class SantaSetupViewsTestCase(TestCase, LoginCase):
         metadata = event.metadata.serialize()
         self.assertEqual(metadata["objects"],
                          {"santa_enrollment": [str(enrollment_pk)],
-                          "santa_configuration": [str(configuration.pk)]})
+                          "santa_configuration": [str(configuration.pk)],
+                          "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["santa", "zentral"])
 
     # create voting group

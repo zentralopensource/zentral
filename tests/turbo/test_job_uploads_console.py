@@ -271,11 +271,14 @@ class TurboJobUploadConsoleTestCase(TurboSetupTestCase):
         event = events[0]
         self.assertEqual(event.metadata.machine_serial_number, serial_number)
         self.assertEqual(event.metadata.request.user.username, self.user.username)
+        configuration = one_time_job.configuration
         self.assertEqual(event.payload, {
+            "configuration": {"pk": str(configuration.pk), "name": configuration.name},
             "schedule": {"mode": "one_time", "pk": str(one_time_job.pk)},
             "artifact": "archive",
             "upload": {"pk": str(upload.pk), "size": 1024, "sha256": SHA256},
         })
+        self.assertEqual(event.get_linked_objects_keys()["turbo_configuration"], [(str(configuration.pk),)])
 
     @override_settings(STORAGES=S3_STORAGE)
     @patch("zentral.contrib.turbo.uploads.stat_object", return_value=None)

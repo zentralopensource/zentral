@@ -15,6 +15,7 @@ from zentral.conf import settings
 from zentral.contrib.inventory.models import EnrollmentSecret, MachineSnapshot, MachineTag, MetaBusinessUnit, Tag
 from zentral.contrib.inventory.utils import commit_machine_snapshot_and_trigger_events
 from zentral.contrib.munki.events import (
+    MunkiEnrollmentEvent,
     MunkiInstallEvent,
     MunkiInstallFailedEvent,
     MunkiRequestEvent,
@@ -223,7 +224,8 @@ class MunkiAPIViewsTestCase(TestCase):
                                        "serial_number": serial_number})
         self.assertEqual(response.status_code, 200)
         post_event.assert_called_once()
-        msn, _, _, payload = post_event.call_args.args
+        msn, _, _, configuration, payload = post_event.call_args.args
+        self.assertEqual(configuration, self.configuration)
         self.assertEqual(msn, serial_number)
         self.assertEqual(payload, {"action": "enrollment"})
 
@@ -236,9 +238,24 @@ class MunkiAPIViewsTestCase(TestCase):
                                        "serial_number": enrolled_machine.serial_number})
         self.assertEqual(response.status_code, 200)
         post_event.assert_called_once()
-        msn, _, _, payload = post_event.call_args.args
+        msn, _, _, configuration, payload = post_event.call_args.args
+        self.assertEqual(configuration, self.configuration)
         self.assertEqual(msn, enrolled_machine.serial_number)
         self.assertEqual(payload, {"action": "re-enrollment"})
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_enrollment_event_links_configuration(self, post_event):
+        response = self._post_as_json(reverse("munki_public:enroll"),
+                                      {"secret": self.enrollment.secret.secret,
+                                       "uuid": str(uuid.uuid4()),
+                                       "serial_number": get_random_string(32)})
+        self.assertEqual(response.status_code, 200)
+        event, = [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], MunkiEnrollmentEvent)]
+        self.assertEqual(event.payload,
+                         {"action": "enrollment",
+                          "configuration": {"pk": self.configuration.pk, "name": self.configuration.name}})
+        self.assertEqual(event.metadata.serialize()["objects"],
+                         {"munki_configuration": [str(self.configuration.pk)]})
 
     # job details
 
@@ -341,11 +358,27 @@ class MunkiAPIViewsTestCase(TestCase):
                                       HTTP_AUTHORIZATION="MunkiEnrolledMachine {}".format(enrolled_machine.token))
         self.assertEqual(response.status_code, 200)
         post_event.assert_called_once()
-        msn, _, _ = post_event.call_args.args
+        msn, _, _, configuration = post_event.call_args.args
+        self.assertEqual(configuration, self.configuration)
         self.assertEqual(msn, enrolled_machine.serial_number)
         self.assertEqual(post_event.call_args.kwargs,
                          {"request_type": "job_details",
                           "enrollment": {"pk": self.enrollment.pk}})
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_request_event_links_configuration(self, post_event):
+        enrolled_machine = make_enrolled_machine(enrollment=self.enrollment)
+        response = self._post_as_json(reverse("munki_public:job_details"),
+                                      {"machine_serial_number": enrolled_machine.serial_number},
+                                      HTTP_AUTHORIZATION="MunkiEnrolledMachine {}".format(enrolled_machine.token))
+        self.assertEqual(response.status_code, 200)
+        event, = [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], MunkiRequestEvent)]
+        self.assertEqual(event.payload,
+                         {"request_type": "job_details",
+                          "enrollment": {"pk": self.enrollment.pk},
+                          "configuration": {"pk": self.configuration.pk, "name": self.configuration.name}})
+        self.assertEqual(event.metadata.serialize()["objects"],
+                         {"munki_configuration": [str(self.configuration.pk)]})
 
     def test_job_details_deflate(self):
         enrolled_machine = make_enrolled_machine(enrollment=self.enrollment)
@@ -693,6 +726,7 @@ class MunkiAPIViewsTestCase(TestCase):
              "description": "",
              "version": 1,
              "munki_script_check": {"pk": oos_sc.pk},
+             "configuration": {"pk": configuration.pk, "name": configuration.name},
              "status": "OUT_OF_SCOPE",
              "previous_status": "OK"}
         )
@@ -1077,6 +1111,38 @@ class MunkiAPIViewsTestCase(TestCase):
         self.assertIsNone(mi.failed_version)
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_post_job_install_events_link_configuration(self, post_event):
+        enrolled_machine = make_enrolled_machine(enrollment=self.enrollment)
+        # the machine sends the reports: it must not choose the configuration of its events
+        client_configuration = {"pk": self.configuration.pk + 1, "name": "yolo"}
+        response = self._post_as_json(reverse("munki_public:post_job"),
+                                      {"machine_snapshot": {"serial_number": enrolled_machine.serial_number,
+                                                            "system_info": {"computer_name": "yolo"}},
+                                       "last_seen_report_found": True,
+                                       "reports": [{"start_time": "2018-01-01 00:00:00 +0000",
+                                                    "end_time": "2018-01-01 00:01:00 +0000",
+                                                    "basename": "report2018",
+                                                    "run_type": "auto",
+                                                    "sha1sum": 40 * "0",
+                                                    "configuration": client_configuration,
+                                                    "events": [("2021-11-15T14:47:37Z",
+                                                                {"name": "YoloApp",
+                                                                 "display_name": "Yolo App",
+                                                                 "version": "1.2.3",
+                                                                 "status": 0,
+                                                                 "configuration": client_configuration,
+                                                                 "type": "install"})]}]},
+                                      HTTP_AUTHORIZATION="MunkiEnrolledMachine {}".format(enrolled_machine.token))
+        self.assertEqual(response.status_code, 200)
+        event, = [c.args[0] for c in post_event.call_args_list if isinstance(c.args[0], MunkiInstallEvent)]
+        self.assertEqual(event.payload["configuration"],
+                         {"pk": self.configuration.pk, "name": self.configuration.name})
+        self.assertEqual(event.metadata.serialize()["objects"],
+                         {"munki_configuration": [str(self.configuration.pk)],
+                          "munki_pkginfo": ["YoloApp|1.2.3"],
+                          "munki_pkginfo_name": ["YoloApp"]})
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_post_job_script_check_results(self, post_event):
         enrolled_machine = make_enrolled_machine(enrollment=self.enrollment)
         sc = force_script_check()
@@ -1120,13 +1186,15 @@ class MunkiAPIViewsTestCase(TestCase):
              "description": "",
              "version": 1,
              "munki_script_check": {"pk": sc.pk},
+             "configuration": {"pk": self.configuration.pk, "name": self.configuration.name},
              "status": "OK"}
         )
         status_updated_event_metadata = status_updated_event.metadata.serialize()
         self.assertEqual(
             status_updated_event_metadata["objects"],
             {"compliance_check": [str(sc.compliance_check.pk)],
-             "munki_script_check": [str(sc.pk)]}
+             "munki_script_check": [str(sc.pk)],
+             "munki_configuration": [str(self.configuration.pk)]}
         )
 
         # check MunkiState

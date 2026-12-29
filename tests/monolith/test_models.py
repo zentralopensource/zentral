@@ -19,6 +19,7 @@ from .utils import (
     force_catalog,
     force_category,
     force_condition,
+    force_enrollment,
     force_manifest,
     force_manifest_enrollment_package,
     force_pkg_info,
@@ -446,3 +447,59 @@ class MonolithSerializationTestCase(TestCase, SerializeForEventAssertions):
                     force_manifest()):
             with self.subTest(obj._meta.model_name):
                 self.assert_serialize_for_event_is_json_native(obj)
+
+
+class MonolithLinkedObjectsKeysTestCase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.mbu = MetaBusinessUnit.objects.create(name=get_random_string(12))
+        cls.mbu_keys = {"meta_business_unit": [(cls.mbu.pk,)]}
+
+    def test_repository(self):
+        self.assertEqual(force_repository().linked_objects_keys_for_event(), {})
+        self.assertEqual(force_repository(mbu=self.mbu).linked_objects_keys_for_event(), self.mbu_keys)
+
+    def test_repository_children(self):
+        for mbu, expected_mbu_keys in ((None, {}), (self.mbu, self.mbu_keys)):
+            repository = force_repository(mbu=mbu)
+            for obj in (force_catalog(repository=repository), force_category(repository=repository)):
+                with self.subTest(model=obj._meta.model_name, mbu=mbu):
+                    self.assertEqual(obj.linked_objects_keys_for_event(),
+                                     {"monolith_repository": [(repository.pk,)], **expected_mbu_keys})
+
+    def test_pkg_info(self):
+        repository = force_repository(mbu=self.mbu)
+        catalogs = [force_catalog(repository=repository) for _ in range(2)]
+        pkg_info = force_pkg_info(catalog=catalogs[0])
+        pkg_info.catalogs.add(catalogs[1])
+        keys = pkg_info.linked_objects_keys_for_event()
+        self.assertCountEqual(keys["monolith_catalog"], [(catalog.pk,) for catalog in catalogs])
+        self.assertEqual(keys["monolith_repository"], [(repository.pk,)])
+        self.assertEqual(keys["meta_business_unit"], [(self.mbu.pk,)])
+
+    def test_sub_manifest(self):
+        self.assertEqual(force_sub_manifest().linked_objects_keys_for_event(), {})
+        self.assertEqual(force_sub_manifest(mbu=self.mbu).linked_objects_keys_for_event(), self.mbu_keys)
+
+    def test_sub_manifest_pkg_info(self):
+        sub_manifest = force_sub_manifest(mbu=self.mbu)
+        smpi = force_sub_manifest_pkg_info(sub_manifest=sub_manifest)
+        self.assertEqual(smpi.linked_objects_keys_for_event(),
+                         {"monolith_sub_manifest": [(sub_manifest.pk,)],
+                          "monolith_pkg_info_name": [(smpi.pkg_info_name.pk,)],
+                          **self.mbu_keys})
+
+    def test_manifest_children(self):
+        manifest = force_manifest(mbu=self.mbu)
+        self.assertEqual(manifest.linked_objects_keys_for_event(), self.mbu_keys)
+        for obj in (ManifestCatalog.objects.create(manifest=manifest, catalog=force_catalog()),
+                    ManifestSubManifest.objects.create(manifest=manifest, sub_manifest=force_sub_manifest()),
+                    force_manifest_enrollment_package(manifest=manifest)):
+            with self.subTest(obj._meta.model_name):
+                self.assertEqual(obj.linked_objects_keys_for_event(),
+                                 {"monolith_manifest": [(manifest.pk,)], **self.mbu_keys})
+
+    def test_enrollment(self):
+        enrollment, _ = force_enrollment(mbu=self.mbu)
+        self.assertEqual(enrollment.linked_objects_keys_for_event(),
+                         {"monolith_manifest": [(enrollment.manifest.pk,)], **self.mbu_keys})

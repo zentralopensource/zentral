@@ -266,7 +266,9 @@ class OIDCAPITokenIssuerViewsTestCase(TestCase, LoginCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_oidc_api_token_issuer": [str(issuer.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_oidc_api_token_issuer": [str(issuer.pk)],
+                          "accounts_user": [str(issuer.user.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])
 
     @patch("requests.Session.get")
@@ -487,7 +489,9 @@ class OIDCAPITokenIssuerViewsTestCase(TestCase, LoginCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_oidc_api_token_issuer": [str(issuer.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_oidc_api_token_issuer": [str(issuer.pk)],
+                          "accounts_user": [str(issuer.user.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])
 
     # until the delegated administration, a superuser makes the token issuers of a service account
@@ -627,5 +631,7 @@ class OIDCAPITokenIssuerViewsTestCase(TestCase, LoginCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"accounts_oidc_api_token_issuer": [str(issuer.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"accounts_oidc_api_token_issuer": [str(issuer.pk)],
+                          "accounts_user": [str(issuer.user.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["accounts", "zentral"])

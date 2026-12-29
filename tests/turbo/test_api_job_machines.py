@@ -447,11 +447,14 @@ class TurboJobMachineAPITestCase(TurboAPITestCase):
         event = events[0]
         self.assertEqual(event.metadata.machine_serial_number, upload.serial_number)
         self.assertEqual(event.metadata.request.user.username, self.service_account.username)
+        configuration = one_time_job.configuration
         self.assertEqual(event.payload, {
+            "configuration": {"pk": str(configuration.pk), "name": configuration.name},
             "schedule": {"mode": "one_time", "pk": str(one_time_job.pk)},
             "artifact": "archive",
             "upload": {"pk": str(upload.pk), "size": 1024, "sha256": SHA256},
         })
+        self.assertEqual(event.get_linked_objects_keys()["turbo_configuration"], [(str(configuration.pk),)])
 
     @patch("zentral.contrib.turbo.uploads.stat_object", side_effect=StorageError("403"))
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")

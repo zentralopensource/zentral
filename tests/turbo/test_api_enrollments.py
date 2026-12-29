@@ -32,6 +32,7 @@ class TurboEnrollmentAPITestCase(TurboAPITestCase):
         self.assertEqual(metadata["objects"], {
             "turbo_enrollment": [str(enrollment.pk)],
             "turbo_configuration": [str(configuration.pk)],
+            "meta_business_unit": [str(enrollment.secret.meta_business_unit.pk)],
         })
 
     def test_create_enrollment_with_secret_tags(self):

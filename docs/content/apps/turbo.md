@@ -581,9 +581,9 @@ The device endpoints always answer with JSON – never with an HTML error page.
 |`turbo_enrollment`|`turbo`|A machine enrolled or re-enrolled. The `action` payload attribute is `enrollment` or `re-enrollment`.|
 |`turbo_request`|`turbo`, `heartbeat`|One authenticated agent request. The `request_type` payload attribute is `config`, `results`, `status` or `inventory`. This is the Turbo heartbeat.|
 |`turbo_result`|`turbo`|One job result. Its `created_at` is the time the job ran on the device.|
-|`turbo_artifact_downloaded`|`turbo`|A user or an API client downloaded an artifact that a job collected. The event has the serial number of the machine and the request. The payload has the `schedule` (`mode` and `pk`), the `artifact` name, and the `upload` (`pk`, `size` and `sha256`).|
-|`turbo_script_check_status_updated`|`turbo`, `compliance_check`, `compliance_check_status`, `turbo_compliance_check`|The status of a script compliance check changed on a machine.|
-|`turbo_mscp_check_status_updated`|`turbo`, `compliance_check`, `compliance_check_status`, `turbo_compliance_check`|The status of an mSCP check changed on a machine.|
+|`turbo_artifact_downloaded`|`turbo`|A user or an API client downloaded an artifact that a job collected. The event has the serial number of the machine and the request. The payload has the `configuration` (`pk` and `name`), the `schedule` (`mode` and `pk`), the `artifact` name, and the `upload` (`pk`, `size` and `sha256`).|
+|`turbo_script_check_status_updated`|`turbo`, `compliance_check`, `compliance_check_status`, `turbo_compliance_check`|The status of a script compliance check changed on a machine. The payload has the `configuration` of the machine (`pk` and `name`).|
+|`turbo_mscp_check_status_updated`|`turbo`, `compliance_check`, `compliance_check_status`, `turbo_compliance_check`|The status of an mSCP check changed on a machine. The payload has the `configuration` of the machine (`pk` and `name`).|
 
 The enrollment info endpoint is not one of the four token-authenticated endpoints: it publishes the standard `enrollment_info_request` event instead of a `turbo_request` one.
 

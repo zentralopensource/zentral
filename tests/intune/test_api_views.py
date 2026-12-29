@@ -219,7 +219,9 @@ class APIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"intune_tenant": [str(tenant.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"intune_tenant": [str(tenant.pk)],
+                          "meta_business_unit": [str(tenant.business_unit.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["intune", "zentral"])
 
     def test_create_tenant_unauthorized(self):
@@ -306,7 +308,9 @@ class APIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"intune_tenant": [str(tenant.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"intune_tenant": [str(tenant.pk)],
+                          "meta_business_unit": [str(tenant.business_unit.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["intune", "zentral"])
 
     def test_update_tenant_unauthorized(self):

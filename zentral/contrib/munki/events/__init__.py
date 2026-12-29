@@ -11,7 +11,16 @@ logger = logging.getLogger('zentral.contrib.munki.events')
 ALL_EVENTS_SEARCH_DICT = {"tag": "munki"}
 
 
-class MunkiEnrollmentEvent(BaseEvent):
+class ConfigurationEventMixin:
+    def get_linked_objects_keys(self):
+        keys = super().get_linked_objects_keys()
+        pk = self.payload.get("configuration", {}).get("pk")
+        if pk:
+            keys["munki_configuration"] = [(pk,)]
+        return keys
+
+
+class MunkiEnrollmentEvent(ConfigurationEventMixin, BaseEvent):
     event_type = "munki_enrollment"
     tags = ["munki"]
 
@@ -19,7 +28,7 @@ class MunkiEnrollmentEvent(BaseEvent):
 register_event_type(MunkiEnrollmentEvent)
 
 
-class MunkiRequestEvent(BaseEvent):
+class MunkiRequestEvent(ConfigurationEventMixin, BaseEvent):
     event_type = "munki_request"
     tags = ["munki", "heartbeat"]
     heartbeat_timeout = 2 * 3600
@@ -28,12 +37,12 @@ class MunkiRequestEvent(BaseEvent):
 register_event_type(MunkiRequestEvent)
 
 
-class BaseMunkiEvent(BaseEvent):
+class BaseMunkiEvent(ConfigurationEventMixin, BaseEvent):
     tags = ["munki"]
     namespace = "munki_event"
 
     def get_linked_objects_keys(self):
-        keys = {}
+        keys = super().get_linked_objects_keys()
         event_type = self.payload.get("type")
         if event_type in ("install", "removal"):
             name = self.payload.get("name")
@@ -96,7 +105,7 @@ register_event_type(MunkiRemovalFailedEvent)
 # script checks
 
 
-class MunkiScriptCheckStatusUpdated(BaseEvent):
+class MunkiScriptCheckStatusUpdated(ConfigurationEventMixin, BaseEvent):
     event_type = "munki_script_check_status_updated"
     namespace = "compliance_check"
     tags = ["compliance_check", "munki_script_check", "compliance_check_status"]
@@ -105,19 +114,21 @@ class MunkiScriptCheckStatusUpdated(BaseEvent):
     def build_update(
         cls,
         script_check,
+        configuration,
         serial_number,
         status, status_time,
         previous_status,
     ):
         payload = script_check.compliance_check.serialize_for_event()
         payload["munki_script_check"] = {"pk": script_check.pk}
+        payload["configuration"] = configuration.serialize_for_event(keys_only=True)
         payload["status"] = status.name
         if previous_status is not None:
             payload["previous_status"] = previous_status.name
         return cls(EventMetadata(machine_serial_number=serial_number, created_at=status_time), payload)
 
     def get_linked_objects_keys(self):
-        keys = {}
+        keys = super().get_linked_objects_keys()
         pk = self.payload.get("pk")
         if pk:
             keys["compliance_check"] = [(pk,)]
@@ -133,17 +144,18 @@ register_event_type(MunkiScriptCheckStatusUpdated)
 # utils
 
 
-def post_munki_request_event(msn, user_agent, ip, **kwargs):
+def post_munki_request_event(msn, user_agent, ip, configuration, **kwargs):
     metadata = EventMetadata(
         machine_serial_number=msn,
         request=EventRequest(user_agent, ip),
         incident_updates=kwargs.pop("incident_updates", [])
     )
+    kwargs["configuration"] = configuration.serialize_for_event(keys_only=True)
     event = MunkiRequestEvent(metadata, kwargs)
     event.post()
 
 
-def post_munki_events(msn, user_agent, ip, data):
+def post_munki_events(msn, user_agent, ip, configuration, data):
     for report in data:
         events = report.pop('events')
         event_uuid = uuid.uuid4()
@@ -184,9 +196,11 @@ def post_munki_events(msn, user_agent, ip, data):
                 incident_updates=payload.pop("incident_updates", []),
             )
             payload.update(report)
+            payload["configuration"] = configuration.serialize_for_event(keys_only=True)
             event = event_cls(metadata, payload)
             event.post()
 
 
-def post_munki_enrollment_event(msn, user_agent, ip, data):
-    MunkiEnrollmentEvent.post_machine_request_payloads(msn, user_agent, ip, [data])
+def post_munki_enrollment_event(msn, user_agent, ip, configuration, data):
+    payload = {**data, "configuration": configuration.serialize_for_event(keys_only=True)}
+    MunkiEnrollmentEvent.post_machine_request_payloads(msn, user_agent, ip, [payload])

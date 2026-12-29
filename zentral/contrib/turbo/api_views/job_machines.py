@@ -92,7 +92,8 @@ class ArtifactDownload(generics.GenericAPIView):
         if schedule is None:
             # no schedule: no configuration and no job for the decision
             raise Http404
+        self.configuration = schedule.configuration
         return DownloadJobUploadRequest(request.user, self.upload, MetaMachine(self.upload.serial_number), schedule)
 
     def get(self, request, *args, **kwargs):
-        return build_download_response(request, self.upload)
+        return build_download_response(request, self.upload, self.configuration)

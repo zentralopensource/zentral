@@ -883,6 +883,11 @@ class Taxonomy(models.Model):
             d["meta_business_unit"] = self.meta_business_unit.serialize_for_event(keys_only=True)
         return d
 
+    def linked_objects_keys_for_event(self):
+        if not self.meta_business_unit_id:
+            return {}
+        return {"meta_business_unit": [(self.meta_business_unit_id,)]}
+
 
 class TagManager(models.Manager):
     def available_for_meta_business_unit(self, meta_business_unit):
@@ -996,6 +1001,14 @@ class Tag(models.Model):
         if self.taxonomy:
             d["taxonomy"] = self.taxonomy.serialize_for_event(keys_only=True)
         return d
+
+    def linked_objects_keys_for_event(self):
+        keys = {}
+        if self.taxonomy:
+            keys = {"taxonomy": [(self.taxonomy.pk,)], **self.taxonomy.linked_objects_keys_for_event()}
+        if self.meta_business_unit_id:
+            keys.setdefault("meta_business_unit", []).append((self.meta_business_unit_id,))
+        return keys
 
 
 class MachineTag(models.Model):
@@ -1647,6 +1660,9 @@ class BaseEnrollment(models.Model):
         if distributor and hasattr(distributor, "serialize_for_event"):
             enrollment_dict.update(distributor.serialize_for_event())
         return enrollment_dict
+
+    def linked_objects_keys_for_event(self):
+        return {"meta_business_unit": [(self.secret.meta_business_unit_id,)]}
 
 
 # Observed files

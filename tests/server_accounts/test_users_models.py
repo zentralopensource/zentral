@@ -3,6 +3,7 @@ from importlib import import_module
 
 from accounts.models import APIToken, OIDCAPITokenIssuer, User
 from django.apps import apps
+from django.contrib.auth.models import Group
 from django.test import TestCase
 from django.utils.crypto import get_random_string
 
@@ -152,3 +153,16 @@ class UsersModelsTestCase(TestCase, SerializeForEventAssertions):
             set(APIToken.objects.filter(user__in=(self.user, self.service_account))),
             {user_token, service_account_token},
         )
+
+    def test_linked_objects_keys(self):
+        role = Group.objects.create(name=get_random_string(12))
+        for user, expected_role_keys in ((self.user, {}),
+                                         (self.service_account, {"auth_group": [(role.pk,)]})):
+            user.groups.set([role])
+            api_token, _ = APIToken.objects.create_for_user(user)
+            issuer = OIDCAPITokenIssuer(user=user)
+            with self.subTest(is_service_account=user.is_service_account):
+                self.assertEqual(user.linked_objects_keys_for_event(), expected_role_keys)
+                for obj in (api_token, issuer):
+                    self.assertEqual(obj.linked_objects_keys_for_event(),
+                                     {"accounts_user": [(user.pk,)], **expected_role_keys})

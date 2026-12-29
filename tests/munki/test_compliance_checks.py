@@ -20,7 +20,7 @@ from zentral.core.compliance_checks.events import MachineComplianceChangeEvent
 from zentral.core.compliance_checks.models import MachineStatus, Status
 from zentral.utils.time import naive_utcnow
 
-from .utils import force_script_check
+from .utils import force_configuration, force_script_check
 
 
 class MunkiComplianceChecksTestCase(TestCase):
@@ -170,13 +170,15 @@ class MunkiComplianceChecksTestCase(TestCase):
 
     @patch("zentral.contrib.munki.compliance_checks.logger.error")
     def test_update_machine_munki_script_check_statuses_unknown_script_check(self, logger_error):
-        update_machine_munki_script_check_statuses("123", [{"pk": 0}], naive_utcnow())
+        update_machine_munki_script_check_statuses("123", force_configuration(), [{"pk": 0}], naive_utcnow())
         logger_error.assert_called_once_with("Machine %s: unknown script check %s in result", "123", 0)
 
     @patch("zentral.contrib.munki.compliance_checks.logger.error")
     def test_update_machine_munki_script_check_statuses_unknown_status(self, logger_error):
         sc = force_script_check()
-        update_machine_munki_script_check_statuses("123", [{"pk": sc.pk, "status": "yolo"}], naive_utcnow())
+        update_machine_munki_script_check_statuses(
+            "123", force_configuration(), [{"pk": sc.pk, "status": "yolo"}], naive_utcnow()
+        )
         logger_error.assert_called_once_with("Machine %s: unknown status value for script check %s in result",
                                              "123", sc.pk)
 
@@ -186,7 +188,7 @@ class MunkiComplianceChecksTestCase(TestCase):
         sc.compliance_check.version = 2
         sc.compliance_check.save()
         update_machine_munki_script_check_statuses(
-            "123", [{"pk": sc.pk, "status": Status.OK.value, "version": 1}], naive_utcnow()
+            "123", force_configuration(), [{"pk": sc.pk, "status": Status.OK.value, "version": 1}], naive_utcnow()
         )
         logger_info.assert_called_once_with("Machine %s: result for outdated script check %s", "123", sc.pk)
 
@@ -203,7 +205,8 @@ class MunkiComplianceChecksTestCase(TestCase):
         )
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
             update_machine_munki_script_check_statuses(
-                serial_number, [{"pk": sc.pk, "status": Status.OK.value, "version": 1}], naive_utcnow()
+                serial_number, force_configuration(),
+                [{"pk": sc.pk, "status": Status.OK.value, "version": 1}], naive_utcnow()
             )
         self.assertEqual(len(callbacks), 0)
         ms_qs = MachineStatus.objects.filter(serial_number=serial_number)
@@ -213,6 +216,7 @@ class MunkiComplianceChecksTestCase(TestCase):
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_update_machine_munki_script_check_statuses_update(self, post_event):
+        configuration = force_configuration()
         sc = force_script_check()
         serial_number = get_random_string(12)
         ms = MachineStatus.objects.create(
@@ -225,7 +229,8 @@ class MunkiComplianceChecksTestCase(TestCase):
         status_time = naive_utcnow()
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
             update_machine_munki_script_check_statuses(
-                serial_number, [{"pk": sc.pk, "status": Status.FAILED.value, "version": 1}], status_time
+                serial_number, configuration,
+                [{"pk": sc.pk, "status": Status.FAILED.value, "version": 1}], status_time
             )
         self.assertEqual(len(callbacks), 1)
         ms_qs = MachineStatus.objects.filter(serial_number=serial_number)
@@ -246,6 +251,7 @@ class MunkiComplianceChecksTestCase(TestCase):
              "description": "",
              "version": 1,
              "munki_script_check": {"pk": sc.pk},
+             "configuration": {"pk": configuration.pk, "name": configuration.name},
              "status": "FAILED",
              "previous_status": "OK"}
         )
@@ -272,13 +278,14 @@ class MunkiComplianceChecksTestCase(TestCase):
         )
         self.assertEqual(MachineStatus.objects.filter(serial_number=serial_number).count(), 1)
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
-            prune_out_of_scope_machine_statuses(serial_number, [])
+            prune_out_of_scope_machine_statuses(serial_number, force_configuration(), [])
         self.assertEqual(len(callbacks), 0)
         self.assertEqual(MachineStatus.objects.filter(serial_number=serial_number).count(), 1)
         post_event.assert_not_called()
 
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
     def test_prune_out_of_scope_machine_statuses_one_deleted_machine_status(self, post_event):
+        configuration = force_configuration()
         jpc = force_jmespath_check()
         serial_number = get_random_string(12)
         ms = MachineStatus.objects.create(
@@ -306,7 +313,7 @@ class MunkiComplianceChecksTestCase(TestCase):
         )
         self.assertEqual(MachineStatus.objects.filter(serial_number=serial_number).count(), 3)
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
-            prune_out_of_scope_machine_statuses(serial_number, [is_sc.compliance_check.pk])
+            prune_out_of_scope_machine_statuses(serial_number, configuration, [is_sc.compliance_check.pk])
         self.assertEqual(len(callbacks), 1)
         self.assertEqual(
             list(MachineStatus.objects.filter(serial_number=serial_number).order_by("pk")),
@@ -323,6 +330,7 @@ class MunkiComplianceChecksTestCase(TestCase):
              "description": "",
              "version": 1,
              "munki_script_check": {"pk": oos_sc.pk},
+             "configuration": {"pk": configuration.pk, "name": configuration.name},
              "status": "OUT_OF_SCOPE",
              "previous_status": "OK"}
         )

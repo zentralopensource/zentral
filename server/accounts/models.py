@@ -151,6 +151,12 @@ class User(AbstractUser):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        # PBAC scopes a policy on the service accounts of a role, not on its users
+        if not self.is_service_account:
+            return {}
+        return {"auth_group": [(group.pk,) for group in self.groups.all()]}
+
 
 class UserPasswordHistory(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -315,6 +321,9 @@ class APIToken(models.Model):
         })
         return d
 
+    def linked_objects_keys_for_event(self):
+        return {"accounts_user": [(self.user.pk,)], **self.user.linked_objects_keys_for_event()}
+
 
 class OIDCAPITokenIssuer(models.Model):
     # the verbose name of this model gives "accounts_oidcapi_token_issuer"
@@ -371,6 +380,9 @@ class OIDCAPITokenIssuer(models.Model):
         if self.description:
             d["description"] = self.description
         return d
+
+    def linked_objects_keys_for_event(self):
+        return {"accounts_user": [(self.user.pk,)], **self.user.linked_objects_keys_for_event()}
 
     def get_discovery_uri(self):
         return get_discovery_uri_from_issuer_uri(self.issuer_uri)

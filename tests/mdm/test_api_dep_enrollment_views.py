@@ -275,9 +275,11 @@ class ApiViewsTestCase(TestCase, LoginCase, RequestCase):
         self.assertEqual(len(callbacks), callbacks_count)
         event = post_event.call_args_list[0].args[0]
 
+        parents = {}
         if isinstance(instance, DEPEnrollment):
             model = 'mdm.depenrollment'
             objects = 'mdm_dep_enrollment'
+            parents = {"meta_business_unit": [str(instance.enrollment_secret.meta_business_unit.pk)]}
         elif isinstance(instance, EnrollmentCustomView):
             model = 'mdm.enrollmentcustomview'
             objects = 'mdm_enrollment_custom_view'
@@ -305,7 +307,7 @@ class ApiViewsTestCase(TestCase, LoginCase, RequestCase):
         )
 
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {objects: [str(instance.pk)]})
+        self.assertEqual(metadata["objects"], {objects: [str(instance.pk)], **parents})
         self.assertEqual(sorted(metadata["tags"]), ["mdm", "zentral"])
         token = metadata['request']['user']['session']['token']
         self.assertEqual(token['pk'], str(self.api_token.pk))

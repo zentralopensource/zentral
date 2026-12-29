@@ -16,7 +16,7 @@ from zentral.conf import settings
 from zentral.contrib.inventory.models import MetaBusinessUnit, Tag
 from zentral.contrib.inventory.pbac import tag_any_machine_action
 from zentral.contrib.inventory.serializers import EnrollmentSecretSerializer
-from zentral.contrib.monolith.events import MonolithSyncCatalogsRequestEvent
+from zentral.contrib.monolith.events import MonolithSyncCatalogsRequestEvent, MonolithUpdateCacheServerRequestEvent
 from zentral.contrib.monolith.models import (
     CacheServer,
     Catalog,
@@ -309,7 +309,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_repository": [str(repository.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_repository": [str(repository.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
         send_notification.assert_called_once_with("monolith.repository", str(repository.pk))
         repository_backend = load_repository_backend(repository)
@@ -391,7 +393,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_repository": [str(repository.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_repository": [str(repository.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
         send_notification.assert_called_once_with("monolith.repository", str(repository.pk))
         repository_backend = load_repository_backend(repository)
@@ -643,7 +647,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_repository": [str(repository.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_repository": [str(repository.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
         send_notification.assert_called_once_with("monolith.repository", str(repository.pk))
         repository_backend = load_repository_backend(repository)
@@ -759,7 +765,7 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
     def test_sync_repository(self, post_event, apply_async):
         task_id = uuid.uuid4()
         apply_async.return_value.id = task_id
-        repository = force_repository()
+        repository = force_repository(mbu=self.mbu)
         self.set_permissions("monolith.sync_repository")
         response = self.post(reverse("monolith_api:sync_repository", args=(repository.pk,)), {})
         self.assertEqual(response.status_code, 201)
@@ -779,7 +785,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
         event = post_event.call_args_list[0].args[0]
         self.assertIsInstance(event, MonolithSyncCatalogsRequestEvent)
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_repository": [str(repository.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_repository": [str(repository.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
 
     @patch("zentral.contrib.monolith.tasks.sync_repository_task.apply_async")
     @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
@@ -819,6 +827,22 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
         self.assertEqual(response.json(), {"status": 0})
         cache_server = CacheServer.objects.get(manifest=manifest, name=name)
         self.assertEqual(cache_server.public_ip_address, ip_address)
+
+    @patch("zentral.core.queues.backends.kombu.EventQueues.post_event")
+    def test_update_cache_server_event(self, post_event):
+        self.set_permissions("monolith.change_manifest", "monolith.add_cacheserver", "monolith.change_cacheserver")
+        manifest = force_manifest(mbu=self.mbu)
+        for data, status in (({"name": get_random_string(12), "base_url": "https://example.com"}, 0),
+                             ({}, 1)):
+            with self.subTest(status=status):
+                post_event.reset_mock()
+                self.post(reverse("monolith_api:update_cache_server", args=(manifest.pk,)), data)
+                event, = [c.args[0] for c in post_event.call_args_list
+                          if isinstance(c.args[0], MonolithUpdateCacheServerRequestEvent)]
+                self.assertEqual(event.payload["status"], status)
+                self.assertEqual(event.metadata.serialize()["objects"],
+                                 {"monolith_manifest": [str(manifest.pk)],
+                                  "meta_business_unit": [str(self.mbu.pk)]})
 
     # list manifests
 
@@ -977,7 +1001,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
         })
         self.assertEqual(manifest.name, name)
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest": [str(manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest": [str(manifest.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # update manifest
@@ -1073,7 +1099,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
         })
         self.assertEqual(manifest.name, new_name)
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest": [str(manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest": [str(manifest.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # delete manifest
@@ -2226,7 +2254,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
             }
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_catalog": [str(manifest_catalog.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_catalog": [str(manifest_catalog.pk)],
+                          "monolith_manifest": [str(manifest_catalog.manifest.pk)],
+                          "meta_business_unit": [str(manifest_catalog.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # update manifest catalog
@@ -2294,7 +2325,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_catalog": [str(test_manifest_catalog.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_catalog": [str(test_manifest_catalog.pk)],
+                          "monolith_manifest": [str(test_manifest_catalog.manifest.pk)],
+                          "meta_business_unit": [str(test_manifest_catalog.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # delete manifest catalog
@@ -2338,7 +2372,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_catalog": [str(manifest_catalog.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_catalog": [str(manifest_catalog.pk)],
+                          "monolith_manifest": [str(manifest_catalog.manifest.pk)],
+                          "meta_business_unit": [str(manifest_catalog.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # list manifest sub manifests
@@ -2496,7 +2533,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
             }
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_sub_manifest": [str(manifest_sub_manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_sub_manifest": [str(manifest_sub_manifest.pk)],
+                          "monolith_manifest": [str(manifest_sub_manifest.manifest.pk)],
+                          "meta_business_unit": [str(manifest_sub_manifest.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # update manifest sub manifest
@@ -2567,7 +2607,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_sub_manifest": [str(test_manifest_sub_manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_sub_manifest": [str(test_manifest_sub_manifest.pk)],
+                          "monolith_manifest": [str(test_manifest_sub_manifest.manifest.pk)],
+                          "meta_business_unit": [str(test_manifest_sub_manifest.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # delete manifest sub manifest
@@ -2611,7 +2654,10 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
               }}
         )
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_manifest_sub_manifest": [str(manifest_sub_manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_manifest_sub_manifest": [str(manifest_sub_manifest.pk)],
+                          "monolith_manifest": [str(manifest_sub_manifest.manifest.pk)],
+                          "meta_business_unit": [str(manifest_sub_manifest.manifest.meta_business_unit.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # list sub manifests
@@ -2813,7 +2859,9 @@ class MonolithAPIViewsTestCase(TestCase, LoginCase, RequestCase):
         self.assertEqual(test_sub_manifest.description, new_description)
         self.assertEqual(test_sub_manifest.meta_business_unit, self.mbu)
         metadata = event.metadata.serialize()
-        self.assertEqual(metadata["objects"], {"monolith_sub_manifest": [str(sub_manifest.pk)]})
+        self.assertEqual(metadata["objects"],
+                         {"monolith_sub_manifest": [str(sub_manifest.pk)],
+                          "meta_business_unit": [str(self.mbu.pk)]})
         self.assertEqual(sorted(metadata["tags"]), ["monolith", "zentral"])
 
     # delete sub manifest

@@ -305,6 +305,10 @@ class TurboResultsPublicTestCase(TurboPublicTestCase):
         self.assertEqual(cc_events[0].payload["status"], "OUT_OF_SCOPE")
         self.assertEqual(cc_events[0].payload["previous_status"], "FAILED")
         self.assertEqual(cc_events[0].payload["mscp_check"], {"pk": str(mscp_check.pk)})
+        self.assertEqual(cc_events[0].payload["configuration"],
+                         {"pk": str(configuration.pk), "name": configuration.name})
+        self.assertEqual(cc_events[0].get_linked_objects_keys()["turbo_configuration"],
+                         [(str(configuration.pk),)])
         self.assertFalse(MachineStatus.objects.filter(
             compliance_check=mscp_check.compliance_check, serial_number=serial_number).exists())
 
@@ -804,7 +808,10 @@ class TurboResultsPublicTestCase(TurboPublicTestCase):
         # the definition ref sits under the turbo-local payload key; the linked object stays namespaced
         self.assertEqual(event.payload["mscp_check"], {"pk": str(mscp_check.pk)})
         self.assertNotIn("previous_status", event.payload)
+        self.assertEqual(event.payload["configuration"],
+                         {"pk": str(configuration.pk), "name": configuration.name})
         keys = event.get_linked_objects_keys()
+        self.assertEqual(keys["turbo_configuration"], [(str(configuration.pk),)])
         self.assertEqual(keys["compliance_check"], [(mscp_check.compliance_check.pk,)])
         self.assertEqual(keys["turbo_mscp_check"], [(str(mscp_check.pk),)])
 
@@ -825,7 +832,10 @@ class TurboResultsPublicTestCase(TurboPublicTestCase):
         self.assertIn("turbo_compliance_check", event.tags)
         self.assertEqual(event.payload["status"], "FAILED")
         self.assertEqual(event.payload["script"], {"pk": str(script.pk)})
+        self.assertEqual(event.payload["configuration"],
+                         {"pk": str(configuration.pk), "name": configuration.name})
         keys = event.get_linked_objects_keys()
+        self.assertEqual(keys["turbo_configuration"], [(str(configuration.pk),)])
         self.assertEqual(keys["compliance_check"], [(script.compliance_check.pk,)])
         self.assertEqual(keys["turbo_script"], [(str(script.pk),)])
 

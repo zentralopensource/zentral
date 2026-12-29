@@ -30,6 +30,6 @@ class TurboResultsBatchTestCase(SimpleTestCase):
         self.assertIsNone(ResultsBatch._verdict(self._parsed("script", {"exit_code": 0}, compliance_check_id=None)))
 
     def test_result_counts(self):
-        batch = ResultsBatch("0123456789")
+        batch = ResultsBatch("0123456789", None)
         batch.event_results = [{"kind": "script"}, {"kind": "script"}, {"kind": "mscp_check"}]
         self.assertEqual(batch.result_counts, {"script": 2, "mscp_check": 1})
