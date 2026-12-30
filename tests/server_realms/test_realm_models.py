@@ -9,7 +9,7 @@ from realms.backends.registry import backend_classes
 from realms.exceptions import RealmUserError
 from realms.models import Realm, RealmUser, RealmUserGroupMembership, RoleMapping
 from .utils import (force_group, force_realm, force_realm_group, force_realm_group_mapping, force_realm_user,
-                    force_role_mapping)
+                    force_role_mapping, force_user)
 
 
 class RealmModelsTestCase(TestCase, SerializeForEventAssertions):
@@ -152,6 +152,16 @@ class RealmModelsTestCase(TestCase, SerializeForEventAssertions):
              'scim_active': False,
              'deleted_at': None}
         )
+
+    def test_linked_realm_user_serialize_for_event(self):
+        realm, realm_user = force_realm_user()
+        user = force_user()
+        realm_user.user = user
+        realm_user.save()
+        d = realm_user.serialize_for_event()
+        self.assertEqual(d["user"], {"pk": user.pk, "username": user.username})
+        self.assertNotIn("user", realm_user.serialize_for_event(keys_only=True))
+        self.assert_serialize_for_event_is_json_native(realm_user)
 
     def test_deleted_scim_realm_user_serialize_for_event(self):
         realm = force_realm()

@@ -242,6 +242,10 @@ class RealmUser(models.Model):
     # It is never used again: a new realm user with the same username or SCIM external ID is another person.
     deleted_at = models.DateTimeField(null=True)
 
+    # the Zentral account of the realm user. Once set, the login and SCIM use it, and never match on the email
+    # or the username again. A deleted realm user keeps it: SCIM does not give its account to another realm user.
+    user = models.ForeignKey("accounts.User", null=True, blank=True, on_delete=models.SET_NULL)
+
     groups = models.ManyToManyField(RealmGroup, through='RealmUserGroupMembership')
 
     claims = models.JSONField(default=dict)
@@ -303,21 +307,32 @@ class RealmUser(models.Model):
     # user
 
     def get_users(self):
+        """The accounts that match the realm user, for its first link."""
         if not self.realm.enabled_for_login:
             return User.objects.none()
-        return User.objects.filter(Q(email=self.email) | Q(username=self.username), is_service_account=False)
+        query = Q()
+        for attr in ("email", "username"):
+            val = getattr(self, attr)
+            if val:
+                query |= Q(**{attr: val})
+        if not query:
+            return User.objects.none()
+        return User.objects.filter(query, is_service_account=False)
 
-    def get_user_for_update(self, raise_on_multiple=False):
-        qs = self.get_users().select_for_update()
-        qs_count = qs.count()
-        if qs_count > 1:
-            message = f"Multiple matching users for realm user {self.pk}"
-            if raise_on_multiple:
-                raise ValueError(message)
-            else:
-                logger.error(message)
-        elif qs_count == 1:
-            return qs.first()
+    def get_user_for_update(self):
+        """The linked account, locked. Lock the realm user first."""
+        if not self.realm.enabled_for_login or self.user_id is None:
+            return None
+        return User.objects.select_for_update().filter(pk=self.user_id).first()
+
+    def get_linked_realm_users(self, users):
+        """The other realm users of the realm that link to each user, deleted ones included, by user pk."""
+        linked_realm_users = {user.pk: [] for user in users}
+        for realm_user in (RealmUser.objects.filter(realm=self.realm, user__in=list(linked_realm_users))
+                                            .exclude(pk=self.pk)
+                                            .order_by("username", "created_at")):
+            linked_realm_users[realm_user.user_id].append(realm_user)
+        return linked_realm_users
 
     # groups
 
@@ -354,25 +369,9 @@ class RealmUser(models.Model):
             "scim_active": self.scim_active,
             "deleted_at": self.deleted_at.isoformat() if self.deleted_at else None,
         })
+        if self.user_id is not None:
+            d["user"] = {"pk": self.user.pk, "username": self.user.username}
         return d
-
-
-def get_matching_realm_users(users):
-    """The realm users that match each user, by user pk, with the rule of RealmUser.get_users."""
-    users_by_email = {}
-    users_by_username = {}
-    for user in users:
-        users_by_email.setdefault(user.email, []).append(user)
-        users_by_username.setdefault(user.username, []).append(user)
-    matching_realm_users = {user.pk: [] for user in users}
-    for realm_user in (RealmUser.objects.select_related("realm")
-                                        .filter(Q(email__in=users_by_email) | Q(username__in=users_by_username),
-                                                realm__enabled_for_login=True)
-                                        .order_by("realm__name", "username")):
-        matching_users = users_by_email.get(realm_user.email, []) + users_by_username.get(realm_user.username, [])
-        for user_pk in dict.fromkeys(user.pk for user in matching_users):
-            matching_realm_users[user_pk].append(realm_user)
-    return matching_realm_users
 
 
 def linked_objects_keys_of(*instances):

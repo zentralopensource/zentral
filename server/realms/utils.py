@@ -2,10 +2,11 @@ import logging
 from django.conf import settings
 from django.contrib.auth import authenticate, login
 from django.urls import reverse
-from accounts.events import post_group_membership_updates
+from accounts.events import FailedLoginEvent, post_group_membership_updates
+from zentral.core.events.base import EventMetadata, EventRequest
 from .exceptions import RealmLoginRefused
 from .middlewares import SESSION_KEY
-from .models import RealmGroupMapping
+from .models import RealmGroupMapping, linked_objects_keys_of
 
 
 logger = logging.getLogger("zentral.realms.utils")
@@ -69,6 +70,32 @@ def apply_role_mappings(request, realm_user):
         post_group_membership_updates(request, mapped_groups - current_groups, current_groups - mapped_groups)
 
 
+def post_failed_login_event(request, refusal):
+    realm_user = refusal.realm_user
+    payload = {
+        "realm": realm_user.realm.serialize_for_event(keys_only=True),
+        "realm_user": realm_user.serialize_for_event(),
+        "reason": refusal.reason,
+    }
+    if refusal.matching_users is not None:
+        linked_realm_users = realm_user.get_linked_realm_users(refusal.matching_users)
+        payload["matching_accounts"] = [
+            {"pk": user.pk,
+             "username": user.username,
+             "is_active": user.is_active,
+             "linked_realm_users": [
+                 {"pk": str(linked_realm_user.pk),
+                  "username": linked_realm_user.username,
+                  "deleted_at": linked_realm_user.deleted_at.isoformat() if linked_realm_user.deleted_at else None}
+                 for linked_realm_user in linked_realm_users[user.pk]
+             ]}
+            for user in refusal.matching_users
+        ]
+    metadata = EventMetadata(request=EventRequest.build_from_request(request))
+    metadata.add_objects(linked_objects_keys_of(realm_user.realm, realm_user))
+    FailedLoginEvent(metadata, payload).post()
+
+
 def login_callback(request, realm_authentication_session, next_url=None):
     """
     Realm authorization session callback used to log realm users in,
@@ -76,11 +103,14 @@ def login_callback(request, realm_authentication_session, next_url=None):
     """
     # login
     realm_user = realm_authentication_session.user
-    user = authenticate(request=request, realm_user=realm_user)
+    try:
+        user = authenticate(request=request, realm_user=realm_user)
+    except RealmLoginRefused as refusal:
+        post_failed_login_event(request, refusal)
+        raise
     if not user:
-        # the same message for each reason: the realm login does not tell that the account is a superuser
-        raise RealmLoginRefused("This Zentral account cannot log in with a realm. "
-                                "Log in with a password, or ask an administrator.")
+        # Django posted the failed login event
+        raise RealmLoginRefused
 
     # update session
     # need to update the session before the login to be able to get the information from the auth signal

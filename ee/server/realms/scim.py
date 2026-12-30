@@ -338,7 +338,7 @@ class SCIMUser(serializers.Serializer):
                     if self.resource.scim_active:
                         raise SCIMUniquenessException(detail=f"A Zentral user with this {scim_attr} already exists.")
                     # a deactivation must reach the user. The realm user keeps its old value too: with the
-                    # conflicting value, it would match two users, and no later write would reach this one
+                    # conflicting value, a later first link would find the other user
                     logger.warning("User %s %s not updated with realm user %s: conflict",
                                    user.pk, u_attr, self.resource.pk)
                     if realm_user_values is not None:
@@ -367,6 +367,28 @@ class SCIMUser(serializers.Serializer):
             logger.info("User %s updated with realm user %s", user.pk, self.resource.pk)
             post_audit_event(self.request, user, AuditEvent.Action.UPDATED, prev_value=prev_value)
 
+    def get_user_for_update(self):
+        # the linked user, or the first link. The audit event of the realm user shows the link
+        if self.resource.user_id is not None:
+            return self.resource.get_user_for_update()
+        users = list(self.resource.get_users().select_for_update().order_by("pk"))
+        if not users:
+            return None
+        # a new query after the locks, to see the first link of a concurrent request on the same users.
+        # The IdP can give the email or the username of a former user to a new user: a user that another
+        # realm user of the realm links to, also a deleted one, is not linked again.
+        linked_realm_users = self.resource.get_linked_realm_users(users)
+        users = [user for user in users if not linked_realm_users[user.pk]]
+        if not users:
+            logger.warning("Realm user %s not linked: the matching users have other realm users", self.resource.pk)
+            return None
+        if len(users) > 1:
+            logger.error("Multiple matching users for realm user %s", self.resource.pk)
+            return None
+        user = users[0]
+        self.resource.user = user
+        return user
+
     def save(self):
         self.resource = RealmUser(
             realm=self.realm,
@@ -393,6 +415,7 @@ class SCIMUser(serializers.Serializer):
             if re_primary:
                 break
         self.resource.email = primary_email
+        user = self.get_user_for_update()
         self.resource.save()
         for email in emails:
             RealmEmail.objects.create(
@@ -403,8 +426,7 @@ class SCIMUser(serializers.Serializer):
             )
         post_audit_event(self.request, self.resource, AuditEvent.Action.CREATED)
 
-        # update matching user
-        user = self.resource.get_user_for_update()
+        # update the linked user
         if user:
             self.update_user(user)
         return self.resource
@@ -416,10 +438,10 @@ class SCIMUser(serializers.Serializer):
         return self.validated_data.get("displayName") or name.get("formatted") or ""
 
     def update(self):
-        # get the account user to update before updating the realm user
-        user = self.resource.get_user_for_update()
-        realm_user_values = {"email": self.resource.email, "username": self.resource.username}
         prev_value = self.resource.serialize_for_event()
+        # the first link matches the values before the update
+        user = self.get_user_for_update()
+        realm_user_values = {"email": self.resource.email, "username": self.resource.username}
 
         # key attributes
         self.resource.username = self.validated_data["userName"]
@@ -474,14 +496,15 @@ class SCIMUser(serializers.Serializer):
         # the event serializes the realm user after the commit: update_user can restore its email or username
         post_audit_event(self.request, self.resource, AuditEvent.Action.UPDATED, prev_value=prev_value)
 
-        # update matching user
+        # update the linked user
         if user:
             self.update_user(user, realm_user_values)
         return self.resource
 
     def delete(self):
-        user = self.resource.get_user_for_update()
         prev_value = self.resource.serialize_for_event()
+        # the deleted realm user keeps its link
+        user = self.get_user_for_update()
         self.resource.scim_active = False
         self.resource.deleted_at = self.resource.scim_updated_at = timezone.now()
         self.resource.save()

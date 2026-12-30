@@ -2,6 +2,7 @@ import logging
 
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.db.models import Prefetch
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -16,7 +17,7 @@ from accounts.forms import (
 from accounts.models import Policy, User
 from accounts.utils import delete_api_tokens
 from pbac.entities import Principal
-from realms.models import get_matching_realm_users
+from realms.models import RealmUser
 from zentral.utils.views import (CreateViewWithAudit, LocalSuperuserRequiredMixin, UpdateViewWithAudit,
                                  is_local_superuser, post_delete_audit_event)
 
@@ -35,17 +36,22 @@ def set_write_urls(request, users):
             user.delete_url = reverse("accounts:delete_user", args=(user.pk,))
 
 
+def linked_realm_users():
+    # deleted ones included: the link of a deleted realm user keeps its account from another realm user
+    return RealmUser.objects.select_related("realm").order_by("realm__name", "username", "created_at")
+
+
 class UsersView(PermissionRequiredMixin, TemplateView):
     permission_required = 'accounts.view_user'
     template_name = "accounts/user_list.html"
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        users = list(User.objects.filter(is_service_account=False))
+        users = User.objects.filter(is_service_account=False)
         if self.request.user.has_perm("realms.view_realmuser"):
-            matching_realm_users = get_matching_realm_users(users)
-            for user in users:
-                user.realm_users = matching_realm_users[user.pk]
+            users = users.prefetch_related(Prefetch("realmuser_set", queryset=linked_realm_users(),
+                                                    to_attr="realm_users"))
+        users = list(users)
         service_accounts = list(User.objects.filter(is_service_account=True))
         set_write_urls(self.request, users + service_accounts)
         ctx["users"] = users
@@ -119,7 +125,7 @@ class UserView(PermissionRequiredMixin, DetailView):
         ctx["policies"] = policies
         ctx["policy_count"] = policies.count()
         if not self.object.is_service_account and self.request.user.has_perm("realms.view_realmuser"):
-            ctx["realm_users"] = get_matching_realm_users([self.object])[self.object.pk]
+            ctx["realm_users"] = list(linked_realm_users().filter(user=self.object))
         return ctx
 
 

@@ -1,13 +1,14 @@
 from functools import partial
 import json
+import threading
 from unittest.mock import patch
 from urllib.parse import urlencode
 import uuid
 
 from django.apps import apps
 from django.contrib.auth.models import Group
-from django.db import IntegrityError, connection
-from django.test import TestCase, override_settings
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -2130,6 +2131,208 @@ class RealmViewsTestCase(TestCase, LoginCase):
         self.assertEqual(args[0], self.realm)
         self.assertIsInstance(args[1], Request)
 
+    # links to the Zentral users
+
+    def _force_linked_realm_user(self, user, realm=None, deleted=False):
+        _, realm_user = force_realm_user(realm=realm or self.realm)
+        realm_user.user = user
+        if deleted:
+            realm_user.scim_active = False
+            realm_user.deleted_at = timezone.now()
+        realm_user.save()
+        return realm_user
+
+    def _post_user(self, data):
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        return self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)), data)
+
+    def _assert_not_linked_warning(self, cm, realm_user_pk):
+        self.assertEqual(cm.output, [f"WARNING:zentral.realms.scim:Realm user {realm_user_pk} not linked: "
+                                     "the matching users have other realm users"])
+
+    def test_create_user_email_of_a_user_linked_to_a_deleted_realm_user(self):
+        user = force_user(active=False, remote=True)
+        self._force_linked_realm_user(user, deleted=True)
+        data = self._user_data()
+        data["emails"][0]["value"] = user.email
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            response = self._post_user(data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self._assert_not_linked_warning(cm, realm_user.pk)
+        self.assertIsNone(realm_user.user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        # a later write does not link it either
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            response = self.put(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)), data)
+        self.assertEqual(response.status_code, 200)
+        self._assert_not_linked_warning(cm, realm_user.pk)
+        realm_user.refresh_from_db()
+        self.assertIsNone(realm_user.user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_create_user_email_of_a_user_linked_to_a_realm_user(self):
+        user = force_user(active=False, remote=True)
+        self._force_linked_realm_user(user)
+        data = self._user_data()
+        data["emails"][0]["value"] = user.email
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            response = self._post_user(data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self._assert_not_linked_warning(cm, realm_user.pk)
+        self.assertIsNone(realm_user.user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_create_user_username_after_delete(self):
+        _, deleted_realm_user = force_realm_user(realm=self.realm)
+        user = force_user(username=deleted_realm_user.username, remote=True)
+        self.assertEqual(self._delete_user(deleted_realm_user).status_code, 204)
+        deleted_realm_user.refresh_from_db()
+        self.assertEqual(deleted_realm_user.user, user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            response = self.post(reverse("realms_public:scim_users", args=(self.realm.pk,)),
+                                 self._user_data(username=deleted_realm_user.username))
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self._assert_not_linked_warning(cm, realm_user.pk)
+        self.assertIsNone(realm_user.user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_create_user_email_of_a_user_linked_in_another_realm(self):
+        user = force_user(active=False, remote=True)
+        self._force_linked_realm_user(user, realm=force_realm(enabled_for_login=True), deleted=True)
+        data = self._user_data()
+        data["emails"][0]["value"] = user.email
+        response = self._post_user(data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+
+    def test_create_user_several_users_not_linked(self):
+        data = self._user_data()
+        user1 = force_user(username=data["userName"], active=False, remote=True)
+        user2 = force_user(email=data["emails"][0]["value"], active=False, remote=True)
+        with self.assertLogs("zentral.realms.scim", level="ERROR") as cm:
+            response = self._post_user(data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertEqual(cm.output,
+                         [f"ERROR:zentral.realms.scim:Multiple matching users for realm user {realm_user.pk}"])
+        self.assertIsNone(realm_user.user)
+        for user in (user1, user2):
+            user.refresh_from_db()
+            self.assertFalse(user.is_active)
+
+    def test_create_user_one_of_several_users_left(self):
+        data = self._user_data()
+        linked_user = force_user(username=data["userName"], active=False, remote=True)
+        self._force_linked_realm_user(linked_user, deleted=True)
+        # a local user: SCIM does not write its username
+        user = force_user(email=data["emails"][0]["value"])
+        response = self._post_user(data)
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertEqual(user.first_name, data["name"]["givenName"])
+        linked_user.refresh_from_db()
+        self.assertFalse(linked_user.is_active)
+
+    def test_update_user_put_linked_user_after_the_identifiers_change(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(active=True)  # no match
+        realm_user.user = user
+        realm_user.save()
+        matching_user = force_user(email=realm_user.email, remote=True)
+        response = self._put_update_user(realm_user, realm_user.username, realm_user.email, False)
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        matching_user.refresh_from_db()
+        self.assertTrue(matching_user.is_active)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+
+    def test_update_user_patch_linked_user_after_the_identifiers_change(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(active=True)  # no match
+        realm_user.user = user
+        realm_user.save()
+        matching_user = force_user(username=realm_user.username, remote=True)
+        self.realm.enabled_for_login = True
+        self.realm.save()
+        self.set_provision_realm()
+        response = self.patch(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                              self._patch_op({"op": "Replace", "path": "active", "value": False}))
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        matching_user.refresh_from_db()
+        self.assertTrue(matching_user.is_active)
+
+    def test_update_user_put_first_link_on_the_values_before_the_update(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(username=realm_user.username, remote=True)
+        new_username = get_random_string(12)
+        new_email = f"{new_username}@zentral.com"
+        response = self._put_update_user(realm_user, new_username, new_email, True)
+        self.assertEqual(response.status_code, 200)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertEqual(user.username, new_username)
+        self.assertEqual(user.email, new_email)
+
+    def test_update_user_linked_user_realm_not_enabled_for_login(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(active=True, remote=True)
+        realm_user.user = user
+        realm_user.save()
+        self.assertFalse(self.realm.enabled_for_login)
+        self.set_provision_realm()
+        response = self.put(reverse("realms_public:scim_user", args=(self.realm.pk, realm_user.pk)),
+                            self._user_data(username=realm_user.username) | {"active": False})
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        realm_user.refresh_from_db()
+        self.assertEqual(realm_user.user, user)
+
+    def test_user_delete_links_then_deactivates(self):
+        _, realm_user = force_realm_user(realm=self.realm)
+        user = force_user(email=realm_user.email, remote=True)
+        response = self._delete_user(realm_user)
+        self.assertEqual(response.status_code, 204)
+        realm_user.refresh_from_db()
+        self.assertIsNotNone(realm_user.deleted_at)
+        self.assertEqual(realm_user.user, user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_superuser_linked_and_not_updated(self):
+        data = self._user_data()
+        superuser = force_user(username=data["userName"], superuser=True)
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            response = self._post_user(data | {"active": False})
+        self.assertEqual(response.status_code, 201)
+        realm_user = RealmUser.objects.get(pk=response.json()["id"])
+        self.assertEqual(cm.output, [f"WARNING:zentral.realms.scim:Superuser {superuser.pk} "
+                                     f"not updated with realm user {realm_user.pk}"])
+        self.assertEqual(realm_user.user, superuser)
+        superuser.refresh_from_db()
+        self.assertTrue(superuser.is_active)
+
     # audit events
 
     def _audit_events(self, method, *args):
@@ -2169,6 +2372,8 @@ class RealmViewsTestCase(TestCase, LoginCase):
         realm_user = RealmUser.objects.get(pk=response.json()["id"])
         self._assert_audit_event(events[0], "created", realm_user, {"realm_user": [str(realm_user.pk)]})
         self.assertEqual(events[0].payload["object"]["new_value"]["scim_external_id"], data["externalId"])
+        # the event serializes the realm user after the commit, with its link
+        self.assertEqual(events[0].payload["object"]["new_value"]["user"], {"pk": user.pk, "username": user.username})
         self.assertTrue(events[0].payload["object"]["new_value"]["scim_active"])
         user.refresh_from_db()
         self._assert_audit_event(events[1], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
@@ -2195,6 +2400,9 @@ class RealmViewsTestCase(TestCase, LoginCase):
                                  realm_user_prev_value)
         self.assertTrue(realm_user_prev_value["scim_active"])
         self.assertFalse(events[0].payload["object"]["new_value"]["scim_active"])
+        # the first link
+        self.assertNotIn("user", events[0].payload["object"]["prev_value"])
+        self.assertEqual(events[0].payload["object"]["new_value"]["user"], {"pk": user.pk, "username": user.username})
         user.refresh_from_db()
         self._assert_audit_event(events[1], "updated", user, {"accounts_user": [str(user.pk)]}, user_prev_value)
         self.assertEqual(events[1].payload["object"]["new_value"]["first_name"], data["name"]["givenName"])
@@ -4084,3 +4292,60 @@ class RealmViewsTestCase(TestCase, LoginCase):
                                               "value": email}))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(realm_user.realmemail_set.values_list("email", "type")), [(email, "work")])
+
+
+class SCIMFirstLinkRaceTestCase(TransactionTestCase):
+    def test_two_first_links_of_the_same_user(self):
+        realm = force_realm(enabled_for_login=True)
+        realm.scim_enabled = True
+        realm.save()
+        _, realm_user1 = force_realm_user(realm=realm)
+        user = force_user(email=realm_user1.email, remote=True)
+        _, realm_user2 = force_realm_user(realm=realm)
+        RealmUser.objects.filter(pk=realm_user2.pk).update(email=user.email)
+        linked = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        results = {}
+
+        def first_link(key, realm_user, wait_for=None, wait=None):
+            try:
+                if wait_for:
+                    wait_for.wait(timeout=10)
+                with transaction.atomic():
+                    # the lock of the SCIM views: the realm user only, not its realm
+                    locked_realm_user = (RealmUser.objects.select_related("realm")
+                                                          .select_for_update(of=("self",))
+                                                          .get(pk=realm_user.pk))
+                    scim_user = SCIMUser(realm=realm, resource=locked_realm_user, request=None)
+                    results[key] = scim_user.get_user_for_update()
+                    locked_realm_user.save()
+                    if wait:
+                        linked.set()
+                        wait.wait(timeout=10)
+            except Exception as exception:
+                results[f"{key}_error"] = exception
+            finally:
+                linked.set()
+                connections.close_all()
+
+        thread1 = threading.Thread(target=first_link, args=("first", realm_user1), kwargs={"wait": release})
+        thread2 = threading.Thread(target=first_link, args=("second", realm_user2), kwargs={"wait_for": linked})
+        with self.assertLogs("zentral.realms.scim", level="WARNING") as cm:
+            thread1.start()
+            thread2.start()
+            # give the second first link the time to block on the user lock before the first one commits
+            thread2.join(timeout=1)
+            self.assertTrue(thread2.is_alive(), "the second first link did not wait for the first one")
+            release.set()
+            thread1.join(timeout=10)
+            thread2.join(timeout=10)
+        self.assertFalse(thread1.is_alive())
+        self.assertFalse(thread2.is_alive())
+        self.assertEqual(cm.output, [f"WARNING:zentral.realms.scim:Realm user {realm_user2.pk} not linked: "
+                                     "the matching users have other realm users"])
+        self.assertEqual(results, {"first": user, "second": None})
+        realm_user1.refresh_from_db()
+        self.assertEqual(realm_user1.user, user)
+        realm_user2.refresh_from_db()
+        self.assertIsNone(realm_user2.user)

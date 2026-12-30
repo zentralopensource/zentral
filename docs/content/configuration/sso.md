@@ -47,6 +47,75 @@ It is good practice to separate users that will have access to the Zentral Web C
 
 Check that everything works: click the 'Test' button (icon to the right of the realm name) on the Zentral Realm detail page. It will trigger an authentication with the IdP and display the claims Zentral receives with their mappings.
 
+### Linked Zentral account
+
+On a Realm enabled for login, each Realm User has a link to one Zentral account. The login and SCIM use this link:
+
+* When the Realm User has no link, Zentral looks for the accounts that have the email or the username of the Realm User. Zentral does not use an empty email or username, and does not use the service accounts. This is the first link.
+* When the Realm User has a link, Zentral uses only the linked account. A change of the email or of the username, in the IdP or in Zentral, does not change the link.
+* When you delete the linked account, Zentral removes the link. The next login or SCIM write of the Realm User makes a new first link.
+* A deleted Realm User keeps its link.
+
+More than one Realm User can link to the same account, for example one Realm User in each Realm.
+
+A `zentral_audit` event of the Realm User shows each new link. In the audit events, a Realm User with a link has a `user` attribute, with the `pk` and the `username` of its account.
+
+The upgrade to this version makes the first link of the Realm Users of the Realms enabled for login. This includes the deleted Realm Users. The upgrade links a Realm User only when one account matches, and emits no event.
+
+#### Login
+
+On the first link, the login:
+
+* creates a remote account when no account matches, and links the Realm User to it,
+* links the Realm User to the account when one account matches, and this account can log in,
+* fails when more than one account matches,
+* on a Realm with SCIM, fails when another Realm User of the same Realm links to the matching account. This includes the deleted Realm Users.
+
+Without SCIM, Zentral identifies a Realm User by its username. When the IdP changes the username of a user, the next login makes a new Realm User. This Realm User can link to the account of the old Realm User.
+
+When the Realm User has a link, the login uses only the linked account. If this account cannot log in, the login fails. The login does not try another account.
+
+An account cannot log in with a Realm when it is not active, when it is a superuser, or when it is a service account. A login that fails does not make a link.
+
+#### SCIM
+
+Each SCIM write of a Realm User updates its linked account, with the rules of [SCIM and Zentral users](#scim-and-zentral-users). When an update of a Realm User makes the first link, Zentral looks for the email and the username before the update.
+
+On the first link, SCIM does not use an account that another Realm User of the same Realm links to. This includes the deleted Realm Users. The login on a Realm with SCIM uses the same rule. Thus Zentral does not give the account of a deleted Realm User to a new Realm User.
+
+When SCIM finds no account, it does not create one, and changes no account. When SCIM finds more than one account, or when other Realm Users of the Realm link to all the matching accounts, it does not make a link, and Zentral logs an error or a warning. In all these cases, the SCIM write succeeds.
+
+SCIM can link a Realm User to a superuser. SCIM does not write on a superuser.
+
+#### Failed logins
+
+The login shows the same message for each failure. For each failure, Zentral emits one `zentral_failed_login` event. The event links to the Realm and to the Realm User. It has these attributes:
+
+| Attribute | Value |
+|---|---|
+| `realm` | The `pk` and the `name` of the Realm. |
+| `realm_user` | The Realm User, with the attributes of its audit events. This includes its `user` link, when it has one. |
+| `reason` | `inactive`: the account is not active. `superuser`: the account is a superuser. `service_account`: the account is a service account. `several_accounts`: on the first link, more than one account matches. `other_realm_user`: on the first link, on a Realm with SCIM, another Realm User of the same Realm links to the matching account. |
+| `matching_accounts` | Only on the first link: the accounts that match the Realm User. For each account: `pk`, `username`, `is_active`, and `linked_realm_users`, the other Realm Users of the same Realm that link to this account, with their `pk`, `username` and `deleted_at`. |
+
+To get these failures, create a probe with the `zentral_failed_login` event type, and a payload filter on the `reason` attribute, with the `=` operator and the `inactive`, `several_accounts` and `other_realm_user` values.
+
+#### Fix a first link
+
+When the login fails on the first link, open the Realm User page. The page shows the matching Zentral users. For each user, it shows the other Realm Users of the Realm that link to this user, and the date of their deletion. Then do one of these fixes:
+
+* If the matching account is not the account of this person, delete the account. The next login can then create a new remote account.
+* If the matching account is the account of this person, click **Link to this account**. On a Realm with SCIM, Zentral then writes the SCIM state of the Realm User on the account, with the rules of [SCIM and Zentral users](#scim-and-zentral-users).
+
+Only a superuser logged in without a Realm sees **Link to this account**. The action is only on a Realm User that has no link and that is not deleted. It links only to a matching account, and does not remove the links of the other Realm Users. It emits a `zentral_audit` event for the Realm User.
+
+#### What the link does not cover
+
+* The link does not limit the trust between Realms. A Realm User can link to an account that a Realm User of another Realm links to. Enable for login only the Realms that you trust.
+* The upgrade does not link a Realm User that matches more than one account. Use **Link to this account** for these Realm Users, before the IdP deletes them.
+* On a Realm without SCIM, Zentral does not know when a person leaves. Deactivate or delete the account in Zentral.
+* Do not give the user of a person to another person in the IdP. Zentral identifies a Realm User by its username, or with SCIM by its external ID. It cannot see this change, and it uses the same Realm User and the same account.
+
 ## Realm Groups
 
 Realm Groups organize users into groups for managing access and permissions. There are two methods to achieve this:
@@ -63,7 +132,7 @@ Note: Do not mix Realm Group mappings and SCIM. Use one method based on your IdP
 
 ### SCIM and Zentral users
 
-When the Realm is enabled for login, SCIM also updates the Zentral user that has the email or the username of the Realm User. What SCIM writes depends on the Zentral user:
+When the Realm is enabled for login, SCIM also updates the Zentral user of the Realm User: see [Linked Zentral account](#linked-zentral-account). What SCIM writes depends on the Zentral user:
 
 | Zentral user | Username and email | First name and last name | Deactivate | Activate again |
 |---|---|---|---|---|
@@ -86,9 +155,9 @@ If you can view the Realm Users, these pages show their SCIM status:
 
 | Page | What it shows |
 |---|---|
-| Users list | For each user, the Realm Users that have its email or its username, on the Realms enabled for login, with "SCIM inactive" next to a Realm User that SCIM deactivated, and "deleted" next to a Realm User that the IdP deleted. Use it to find a superuser that the IdP deactivated or deleted. |
+| Users list | For each user, the Realm Users that link to it, with "SCIM inactive" next to a Realm User that SCIM deactivated, and "deleted" next to a Realm User that the IdP deleted. Use it to find a superuser that the IdP deactivated or deleted. |
 | User page | The same Realm Users, with "SCIM active?" and "Last SCIM update". |
-| Realm User page | "SCIM active?" and "Last SCIM update", and "Deleted" if the IdP deleted the Realm User. |
+| Realm User page | "SCIM active?" and "Last SCIM update", "Deleted" if the IdP deleted the Realm User, and its Zentral user. When the Realm User has no link, the matching Zentral users: see [Fix a first link](#fix-a-first-link). |
 
 "Last SCIM update" is "-" if SCIM never wrote the Realm User. The IdP does not always send a user again when nothing changes, so an old time does not always mean that SCIM stopped.
 
@@ -101,6 +170,8 @@ When the IdP deletes a user with SCIM, Zentral:
 * removes the Realm User from the SCIM API.
 
 Zentral keeps the Realm User, because the login sessions, the MDM enrollments and the Santa ballots refer to it. Zentral never uses a deleted Realm User again. If the IdP creates a user with the same username or the same external ID later, Zentral creates a new Realm User, because it can be another person. Until then, a login with this username fails on the Realm.
+
+The deleted Realm User keeps the link to its Zentral account. SCIM does not link a new Realm User to this account: see [Linked Zentral account](#linked-zentral-account).
 
 ### SCIM audit events
 

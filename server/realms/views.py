@@ -2,6 +2,7 @@ import logging
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -18,6 +19,7 @@ from .models import (Realm, RealmAuthenticationSession,
                      RealmGroup, RealmGroupMapping, RoleMapping,
                      RealmUser, RealmUserGroupMembership,
                      realm_group_members_updated)
+from .scim import SCIMException, SCIMUser
 from .utils import get_realm_user_mapped_groups, get_realm_user_mapped_realm_groups
 
 
@@ -274,10 +276,42 @@ class RealmUserView(PermissionRequiredMixin, DetailView):
     permission_required = "realms.view_realmuser"
     model = RealmUser
 
+    def get_queryset(self):
+        return RealmUser.objects.select_related("realm", "user")
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx["zentral_users"] = list(self.object.get_users().order_by("username"))
+        if self.object.user is None and self.object.realm.enabled_for_login:
+            # why the realm user has no link
+            matching_users = list(self.object.get_users().order_by("username"))
+            linked_realm_users = self.object.get_linked_realm_users(matching_users)
+            ctx["matching_users"] = [(user, linked_realm_users[user.pk]) for user in matching_users]
+            ctx["can_link"] = is_local_superuser(self.request) and not self.object.deleted_at
         return ctx
+
+
+class LinkRealmUserView(LocalSuperuserRequiredMixin, View):
+    def post(self, request, *args, **kwargs):
+        try:
+            with transaction.atomic():
+                realm_user = get_object_or_404(
+                    RealmUser.objects.not_deleted().select_related("realm").select_for_update(of=("self",)),
+                    pk=kwargs["pk"], user__isnull=True,
+                )
+                # only an account that matches the realm user
+                user = get_object_or_404(realm_user.get_users().select_for_update(), pk=kwargs["user_pk"])
+                prev_value = realm_user.serialize_for_event()
+                realm_user.user = user
+                realm_user.save(update_fields=["user", "updated_at"])
+                post_audit_event(request, realm_user, AuditEvent.Action.UPDATED, prev_value=prev_value)
+                if realm_user.realm.scim_enabled and realm_user.scim_updated_at:
+                    # the IdP sends no write until the user changes: apply the SCIM state of the realm user now
+                    SCIMUser(realm=realm_user.realm, resource=realm_user, request=request).update_user(user)
+        except SCIMException as e:
+            messages.error(request, f"Realm user not linked: {e.detail}")
+        else:
+            messages.info(request, f"Realm user linked to {user}")
+        return redirect("realms:user", kwargs["pk"])
 
 
 class AddRealmUserToGroupView(LocalSuperuserRequiredMixin, FormView):
