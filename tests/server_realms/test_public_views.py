@@ -566,20 +566,34 @@ class SamlSignedResponseTestCase(TestCase):
 
     def test_unsigned_assertion(self):
         ras, request_id = self.force_ras()
-        response = self.post_response(
-            self.build_response(request_id, [self.build_assertion(request_id, "honest", sign=False)]),
-            ras.pk,
-        )
+        with self.assertLogs("saml2", level="ERROR") as cm:
+            response = self.post_response(
+                self.build_response(request_id, [self.build_assertion(request_id, "honest", sign=False)]),
+                ras.pk,
+            )
         self.assertRefused(response, ras)
+        self.assertEqual(cm.output, [
+            "ERROR:saml2.entity:Signature Error: Signature missing for assertion",
+            "ERROR:saml2.client_base:XML parse error: Signature missing for assertion",
+        ])
 
     def test_tampered_assertion(self):
         ras, request_id = self.force_ras()
         assertion = self.build_assertion(request_id, "honest")
-        response = self.post_response(
-            self.build_response(request_id, [assertion.replace("honest", "attacker")]),
-            ras.pk,
-        )
+        with self.assertLogs("saml2", level="ERROR") as cm:
+            response = self.post_response(
+                self.build_response(request_id, [assertion.replace("honest", "attacker")]),
+                ras.pk,
+            )
         self.assertRefused(response, ras)
+        xmlsec1_output, check_sig_output, *other_output = cm.output
+        self.assertIn("SignedInfo References (ok/all): 0/1", xmlsec1_output)
+        self.assertTrue(check_sig_output.startswith("ERROR:saml2.sigver:check_sig: "))
+        self.assertEqual(other_output, [
+            "ERROR:saml2.response:The signature on the assertion cannot be verified.",
+            "ERROR:saml2.entity:Signature Error: Failed to verify signature",
+            "ERROR:saml2.client_base:XML parse error: Failed to verify signature",
+        ])
 
     def test_signature_wrapping(self):
         ras, request_id = self.force_ras()
