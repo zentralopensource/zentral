@@ -15,6 +15,7 @@ class BaseStore(Backend):
     object_events_url = False
     probe_events = False
     probe_events_url = False
+    zql = False
 
     def __init__(self, instance, load=True):
         self.slug = instance.slug
@@ -78,6 +79,21 @@ class BaseStore(Backend):
 
     def get_app_hist_data(self, interval, bucket_number, tag):
         return []
+
+    # ZQL queries
+    # An empty result is an answer to a query, so a store without ZQL raises here.
+
+    def compile_zql(self, checked_query):
+        # what it returns is for run_zql() only
+        raise NotImplementedError
+
+    def run_zql(self, compiled_query):
+        # returns a ZQLResult, and raises a ZQLStoreError when the store refuses the query
+        raise NotImplementedError
+
+    def zql_limits(self):
+        # the limits of the store that it can name, by the names of the dimensions of a cost
+        return {}
 
 
 # Serializers

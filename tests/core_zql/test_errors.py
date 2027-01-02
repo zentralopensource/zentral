@@ -2,7 +2,8 @@ import copy
 import pickle
 from django.test import SimpleTestCase
 from zentral.core.zql.checker import check
-from zentral.core.zql.errors import ZQLCheckError, ZQLError, ZQLSyntaxError
+from zentral.core.zql.errors import (ZQLCheckError, ZQLError, ZQLQueryTooExpensive, ZQLStoreBusy, ZQLStoreError,
+                                     ZQLStoreUnreachable, ZQLSyntaxError)
 from zentral.core.zql.parser import parse
 
 
@@ -90,3 +91,21 @@ class ZQLErrorsTestCase(SimpleTestCase):
                 for error in (pickle.loads(pickle.dumps(cm.exception)), copy.deepcopy(cm.exception)):
                     self.assertIs(type(error), ZQLCheckError)
                     self.assertEqual(error.args, cm.exception.args)
+
+    def test_store_errors(self):
+        for error, message in (
+            (ZQLQueryTooExpensive(), "the query asks for more than the store allows"),
+            (ZQLQueryTooExpensive("rows_scanned"), "the query asks for more than the store allows: rows_scanned"),
+            (ZQLStoreBusy(), "too many queries run at the same time"),
+            (ZQLStoreUnreachable(), "the store does not answer"),
+        ):
+            error.add_note("a note")
+            for other in (error, pickle.loads(pickle.dumps(error)), copy.copy(error), copy.deepcopy(error)):
+                with self.subTest(message=message):
+                    self.assertIs(type(other), type(error))
+                    self.assertIsInstance(other, ZQLStoreError)
+                    self.assertIsInstance(other, ZQLError)
+                    self.assertEqual(str(other), message)
+                    self.assertEqual(other.__notes__, ["a note"])
+        self.assertIsNone(ZQLQueryTooExpensive().dimension)
+        self.assertEqual(copy.copy(ZQLQueryTooExpensive("rows_scanned")).dimension, "rows_scanned")

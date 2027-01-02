@@ -51,6 +51,8 @@ The ZQL reference is a new page of the development documentation. It describes t
 
 The checker of ZQL gives a second tree with the query that it accepts, in `zentral/core/zql/checked.py`, for the code that will compile a query for a store. Each name in it is a path of the source or a column of an earlier stage, each value has its type, a datetime is a number of nanoseconds, and a value of the payload says how to read it, for example as a number in `payload.execution_time > 0.5`. The values of a `coalesce()` have one type now, or none of them has one: the checker refuses `coalesce(payload.a, 1)`, and `coalesce(number(payload.a), 1)` gives the default when the value is missing or is not a number. A test always has a value, so it can only be the last value of a `coalesce()`. `bool()` is a new function: it reads a value of the payload as a bool, for example in `coalesce(bool(payload.enabled), true)`. Nothing compiles the tree yet.
 
+The base class of the event stores has the methods that a store implements to run ZQL queries: `compile_zql()`, `run_zql()` and `zql_limits()`, and the `zql` attribute that says that it does. A result has its rows and its cost, and each part of the cost has what the query used and the limit of the store. A store refuses a query with one of three errors: the query is too expensive, too many queries run at the same time, or the store does not answer. No store runs ZQL queries yet.
+
 `zentral.core.events` is a Zentral app now, enabled in every deployment like the other core apps. No configuration change is necessary.
 
 
