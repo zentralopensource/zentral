@@ -6,7 +6,8 @@ from itertools import chain
 import json
 from types import MappingProxyType
 
-from . import ast
+from . import ast, checked
+from .checked import Column, Role
 from .datetimes import DATETIME_EXAMPLES, read_datetime
 from .errors import ZQLCheckError
 from .parser import MAX_INT64, encode_key
@@ -17,27 +18,6 @@ from .sources import Array, Dynamic, Field, Object, Scalar, Source, sources as r
 class RowKind(StrEnum):
     RECORD = "record"
     AGGREGATE = "aggregate"
-
-
-class Role(StrEnum):
-    FIELD = "field"
-    GROUP_KEY = "group_key"
-    MEASURE = "measure"
-
-
-@dataclass(frozen=True, slots=True)
-class Column:
-    name: str
-    role: Role
-    # The paths of a row of the source that the column reads, through the stages before it. The test in the brackets
-    # of a path reads some too. The test after an aggregate picks rows, and its paths are not here. The census of
-    # `paths` reads the whole row, and its columns have none.
-    paths: tuple[str, ...] = ()
-    # None: a value as the source stores it
-    type: Type | None = None
-    many: bool = False
-    # a group key whose values had no type: each one is a string now, and strings do not have the order of numbers
-    stringified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +38,8 @@ class LinkedObject:
 class CheckedQuery:
     query: ast.Query
     source: Source
+    # the stages of the query, with each name and each literal resolved: what a compiler reads
+    stages: tuple[checked.Stage, ...]
     output: Output
     has_relative_time: bool
     # For each field whose values the source lists, the values of the rows that the query reads: the listed ones,
@@ -72,6 +54,8 @@ class CheckedQuery:
 
 @dataclass(frozen=True, slots=True)
 class Value:
+    # the expression in the tree that the checker gives
+    node: checked.Expr
     # None: a value as the source stores it, or a declared array or object
     type: Type | None = None
     structure: Array | Object | None = None
@@ -82,6 +66,10 @@ class Value:
     # the values of a field whose values the source lists
     values: frozenset[str] | None = None
     paths: tuple[str, ...] = ()
+
+
+def build_test(node, paths=()):
+    return Value(node, type=Type.BOOL, test=True, paths=paths)
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,7 +384,9 @@ class Checker:
             if not hint:
                 hint = f" {start(scope.rows)} have these columns: {join_words(scope.columns, 'and')}."
             raise ZQLCheckError(f'Unknown column "{name}".{hint}')
-        return Value(type=column.type, many=column.many, stringified=column.stringified, paths=column.paths)
+        return Value(
+            column, type=column.type, many=column.many, stringified=column.stringified, paths=column.paths
+        )
 
     def check_path(self, node, scope):
         if len(node.segments) >= MAX_PATH_PARTS:
@@ -411,6 +401,7 @@ class Checker:
         if field is None:
             raise ZQLCheckError(f'Unknown field "{spelling}".{did_you_mean(node.root, scope.fields, scope.prefix)}')
         many = False
+        segments = []
         filter_paths = []
         for segment in node.segments:
             if isinstance(segment, ast.Member):
@@ -426,6 +417,7 @@ class Checker:
                     case Scalar():
                         raise ZQLCheckError(f"`{spelling}` is a {field.type}. It has no keys.")
                 spelling = key_spelling
+                segments.append(segment)
                 continue
             match field:
                 case Array(element=element):
@@ -436,6 +428,7 @@ class Checker:
                     raise ZQLCheckError(f"`{spelling}` is a {field.type}, not an array.")
             if isinstance(segment, ast.Index):
                 spelling = f"{spelling}[{segment.index}]"
+                segments.append(segment)
                 continue
             if isinstance(segment, ast.Filter) and len(spelling) > MAX_FILTERED_PATH_LENGTH:
                 raise ZQLCheckError(
@@ -446,13 +439,16 @@ class Checker:
             if isinstance(segment, ast.Filter):
                 test = self.check_test(segment.test, self.get_element_scope(field, spelling))
                 filter_paths.append(test.paths)
+                segment = checked.Filter(test.node)
+            segments.append(segment)
+        checked_node = checked.Path(node.root, tuple(segments), field)
         paths = merge((spelling,), *filter_paths)
         match field:
             case Scalar():
-                return Value(type=field.type, many=many, values=field.values, paths=paths)
+                return Value(checked_node, type=field.type, many=many, values=field.values, paths=paths)
             case Dynamic():
-                return Value(many=many, paths=paths)
-        return Value(structure=field, many=many, paths=paths)
+                return Value(checked_node, many=many, paths=paths)
+        return Value(checked_node, structure=field, many=many, paths=paths)
 
     # expressions
 
@@ -482,11 +478,13 @@ class Checker:
         return value
 
     def check_datetime_literal(self, node):
-        if read_datetime(node.value) is None:
+        nanoseconds = read_datetime(node.value)
+        if nanoseconds is None:
             raise ZQLCheckError(
                 f"{describe(node)} is not a datetime. Write a datetime as {DATETIME_EXAMPLES}. "
                 "Use a year from 1900 to 2262."
             )
+        return checked.Literal(Type.DATETIME, nanoseconds)
 
     def check_listed_value(self, node, value, literal):
         # a field with a value that the source does not list has it in an old row, or the query has a typo
@@ -501,6 +499,7 @@ class Checker:
             self.warnings["The query has other values that are not known."] = ""
 
     def check_pair(self, left_node, right_node, scope, exact=False, ordered=True):
+        # the type of the two sides, the two sides, and their paths
         left = self.check_operand(left_node, scope)
         right = self.check_operand(right_node, scope)
         if left.literal and right.literal:
@@ -516,15 +515,12 @@ class Checker:
                 f"{describe(left_node)} and {describe(right_node)} both select several values. "
                 "Only one side of a test can select several values."
             )
-        value = Value(
-            type=Type.BOOL,
-            test=True,
-            paths=merge_paths(left.paths, right.paths),
-        )
+        paths = merge_paths(left.paths, right.paths)
+        sides = [left.node, right.node]
         if ordered and not exact and Type.BOOL in (left.type, right.type):
             # no order, whatever the other side is: the operator refuses the type
-            return Type.BOOL, value
-        for node, operand, other in ((left_node, left, right), (right_node, right, left)):
+            return Type.BOOL, sides, paths
+        for index, (node, operand, other) in enumerate(((left_node, left, right), (right_node, right, left))):
             if not ordered:
                 types = (Type.STRING,)
             elif other.type is None or other.stringified:
@@ -535,16 +531,17 @@ class Checker:
                 # a value without a type is read as the literal that it is compared to
                 if not other.literal:
                     raise ZQLCheckError(describe_unread(node, operand, types))
-                return other.type, value
+                sides[index] = checked.Read(operand.node, other.type)
+                return other.type, sides, paths
             if operand.stringified and ordered and not exact and not other.literal:
                 raise ZQLCheckError(describe_unread(node, operand, types))
         if left.type is right.type:
-            return left.type, value
-        for operand, other, other_node in ((left, right, right_node), (right, left, left_node)):
+            return left.type, sides, paths
+        for index, (operand, other, other_node) in enumerate(((right, left, left_node), (left, right, right_node))):
             if operand.type is Type.DATETIME and other.type is Type.STRING and other.literal:
                 if ordered:
-                    self.check_datetime_literal(other_node)
-                return Type.DATETIME, value
+                    sides[index] = self.check_datetime_literal(other_node)
+                return Type.DATETIME, sides, paths
             if ordered and other.stringified and operand.type in READERS:
                 raise ZQLCheckError(describe_unread(other_node, other, (operand.type,)))
         raise ZQLCheckError(
@@ -556,18 +553,19 @@ class Checker:
         left = self.check_operand(node.left, scope)
         if left.literal:
             raise ZQLCheckError(f"{describe(node.left)} is a literal. `in` must test a path, a column or a function.")
-        types = set()
-        for item in node.items:
-            types.add(self.check_value(item, scope).type)
+        left_node = left.node
+        items = tuple(self.check_value(item, scope).node for item in node.items)
+        types = {item.type for item in items}
         if len(types) > 1:
             raise ZQLCheckError(
                 f"The values of a list must have the same type. This list has {type_words(types, 'and')}."
             )
         item_type = types.pop()
         if (left.type, item_type) == (Type.DATETIME, Type.STRING):
-            for item in node.items:
-                self.check_datetime_literal(item)
-        elif left.type not in (None, item_type):
+            items = tuple(self.check_datetime_literal(item) for item in node.items)
+        elif left.type is None:
+            left_node = checked.Read(left_node, item_type)
+        elif left.type is not item_type:
             if left.stringified and item_type in READERS:
                 raise ZQLCheckError(describe_unread(node.left, left, (item_type,)))
             raise ZQLCheckError(
@@ -576,7 +574,7 @@ class Checker:
             )
         for item in node.items:
             self.check_listed_value(node.left, left, item)
-        return Value(type=Type.BOOL, test=True, paths=left.paths)
+        return build_test(checked.In(left_node, items), left.paths)
 
     def check_linked(self, node, scope):
         self.check_needs(LINKED.needs, "`linked()`", scope)
@@ -588,7 +586,7 @@ class Checker:
                     )
             case ast.String(value=""):
                 raise ZQLCheckError("`linked()` needs an entity type or the key of an object. \"\" is not a key.")
-        return Value(type=Type.BOOL, test=True)
+        return build_test(checked.Linked(node.target, node.args))
 
     def get_function(self, name):
         function = FUNCTIONS.get(name)
@@ -616,6 +614,7 @@ class Checker:
                     f"{name} needs the ID of a probe. Write an integer without a sign, for example `probe(12)`."
                 )
         values = []
+        args = []
         for index, arg in enumerate(node.args):
             parameter = parameters[min(index, len(parameters) - 1)]
             if parameter.types == DURATION_ONLY:
@@ -625,6 +624,7 @@ class Checker:
                     raise ZQLCheckError(
                         f"The unit of {name} must be 1m, 1h, 1d or 1w. {start(describe(arg))} is not one of them."
                     )
+                args.append(checked.Literal(Type.DURATION, arg.seconds))
                 continue
             value = self.check_operand(arg, scope)
             if function.aggregate and value.literal:
@@ -639,6 +639,10 @@ class Checker:
                     f"{name} needs {type_words(parameter.types)}. {describe_unread(arg, value, parameter.types)}"
                 )
             values.append(value)
+            if value.type is None and len(parameter.types) == 1:
+                args.append(checked.Read(value.node, *parameter.types))
+            else:
+                args.append(value.node)
         if function.name == "datetime":
             if values[0].stringified:
                 # the key is a string by now, and no string says that it was a number
@@ -647,7 +651,7 @@ class Checker:
                     f"{describe_unread(node.args[0], values[0], (Type.DATETIME,))}"
                 )
             if isinstance(node.args[0], ast.String):
-                self.check_datetime_literal(node.args[0])
+                args = [self.check_datetime_literal(node.args[0])]
         if function.name == "coalesce":
             for index, (arg, value) in enumerate(zip(node.args, values)):
                 if value.test and index < len(values) - 1:
@@ -666,10 +670,10 @@ class Checker:
             types = {value.type for value in values if value.type is not None}
             if types == {Type.DATETIME, Type.STRING}:
                 # a string literal is a datetime beside a datetime, as it is in a comparison
-                strings = [(arg, value) for arg, value in zip(node.args, values) if value.type is Type.STRING]
-                if all(value.literal for _, value in strings):
-                    for arg, _ in strings:
-                        self.check_datetime_literal(arg)
+                strings = [index for index, value in enumerate(values) if value.type is Type.STRING]
+                if all(values[index].literal for index in strings):
+                    for index in strings:
+                        args[index] = self.check_datetime_literal(node.args[index])
                     types = {Type.DATETIME}
             if len(types) > 1:
                 raise ZQLCheckError(
@@ -685,6 +689,7 @@ class Checker:
                         f"value is a {value_type}. {how_to_read(arg, (value_type,))}"
                     )
         return Value(
+            checked.Call(function.name, tuple(args), value_type),
             type=value_type,
             many=any(value.many for value in values),
             stringified=function.returns is None and value_type is not None and all(
@@ -697,12 +702,12 @@ class Checker:
 
     def check_value(self, node, scope):
         match node:
-            case ast.String():
-                return Value(type=Type.STRING, literal=True)
-            case ast.Number():
-                return Value(type=Type.NUMBER, literal=True)
-            case ast.Boolean():
-                return Value(type=Type.BOOL, literal=True)
+            case ast.String(value=value):
+                return Value(checked.Literal(Type.STRING, value), type=Type.STRING, literal=True)
+            case ast.Number(value=value):
+                return Value(checked.Literal(Type.NUMBER, value), type=Type.NUMBER, literal=True)
+            case ast.Boolean(value=value):
+                return Value(checked.Literal(Type.BOOL, value), type=Type.BOOL, literal=True)
             case ast.Duration():
                 raise ZQLCheckError(
                     f"{describe(node)} is a duration. Write it after `+` or `-`, or as the unit of `dateTrunc()`."
@@ -716,7 +721,7 @@ class Checker:
                 return self.check_call(function, node, scope)
             case ast.Linked():
                 return self.check_linked(node, scope)
-            case ast.DatetimeArithmetic(left=left, operator=operator):
+            case ast.DatetimeArithmetic(left=left, operator=operator, duration=duration):
                 value = self.check_operand(left, scope)
                 if value.type is None or value.stringified:
                     raise ZQLCheckError(
@@ -726,19 +731,25 @@ class Checker:
                     raise ZQLCheckError(
                         f"`{operator}` needs a datetime. {start(describe(left))} is a {value.type}."
                     )
-                return Value(type=Type.DATETIME, many=value.many, paths=value.paths)
+                seconds = duration.seconds if operator is ast.ArithmeticOperator.PLUS else -duration.seconds
+                return Value(
+                    checked.DatetimeArithmetic(value.node, seconds),
+                    type=Type.DATETIME, many=value.many, paths=value.paths
+                )
             case ast.Comparison(left=left, operator=operator, right=right):
-                value_type, value = self.check_pair(left, right, scope, exact=operator is ast.ComparisonOperator.EQ)
+                value_type, sides, paths = self.check_pair(
+                    left, right, scope, exact=operator is ast.ComparisonOperator.EQ
+                )
                 if operator is not ast.ComparisonOperator.EQ and value_type not in ORDERED_TYPES:
                     raise ZQLCheckError(
                         f"`{operator}` orders datetimes, numbers and strings. It does not order {value_type}s."
                     )
-                return value
+                return build_test(checked.Comparison(sides[0], operator, sides[1]), paths)
             case ast.StringTest(left=left, operator=operator, right=right):
-                value_type, value = self.check_pair(left, right, scope, ordered=False)
+                value_type, sides, paths = self.check_pair(left, right, scope, ordered=False)
                 if value_type is not Type.STRING:
                     raise ZQLCheckError(f"`{operator}` needs two strings. The query gives a {value_type}.")
-                return value
+                return build_test(checked.StringTest(sides[0], operator, sides[1]), paths)
             case ast.In():
                 return self.check_in(node, scope)
             case ast.NullTest(operand=operand):
@@ -748,13 +759,17 @@ class Checker:
                         f"{start(describe(operand))} always has a value. "
                         "Use `is null` with a value that can be missing."
                     )
-                return Value(type=Type.BOOL, test=True, paths=value.paths)
+                return build_test(checked.NullTest(value.node), value.paths)
             case ast.Not(operand=operand):
                 value = self.check_test(operand, scope)
-                return Value(type=Type.BOOL, test=True, paths=value.paths)
+                return build_test(checked.Not(value.node), value.paths)
             case ast.And(operands=operands) | ast.Or(operands=operands):
                 values = [self.check_test(operand, scope) for operand in operands]
-                return Value(type=Type.BOOL, test=True, paths=merge_paths(*(value.paths for value in values)))
+                checked_class = checked.And if isinstance(node, ast.And) else checked.Or
+                return build_test(
+                    checked_class(tuple(value.node for value in values)),
+                    merge_paths(*(value.paths for value in values)),
+                )
         raise TypeError(f"not an expression: {node!r}")
 
     # stages
@@ -777,6 +792,7 @@ class Checker:
             raise ZQLCheckError(
                 f"`sort` orders datetimes, numbers and strings. {start(describe(key.expr))} is a {value.type}."
             )
+        return checked.SortKey(value.node, key.descending)
 
     def check_keep(self, keys, row):
         if row.kind is not RowKind.RECORD:
@@ -809,7 +825,7 @@ class Checker:
             if any(isinstance(segment, ast.Filter) for segment in key.expr.segments):
                 raise ZQLCheckError(f"The group key {describe(key.expr)} needs a name. Write `… as <name>`.")
             name = spell(key.expr)
-        return Column(
+        column = Column(
             name=name,
             role=Role.GROUP_KEY,
             paths=self.check_column_paths(name, value),
@@ -817,6 +833,7 @@ class Checker:
             type=value.type or Type.STRING,
             stringified=value.type is None or value.stringified,
         )
+        return checked.GroupKey(column, value.node)
 
     def check_aggregation(self, aggregation, scope):
         call = aggregation.call
@@ -825,14 +842,15 @@ class Checker:
             aggregates = join_words(f"{f.name}()" for f in FUNCTIONS.values() if f.aggregate)
             raise ZQLCheckError(f"`{call.name}()` is not an aggregate. A `stats` stage can only call {aggregates}.")
         value = self.check_call(function, call, scope)
+        test = None
         if aggregation.test is not None:
-            self.check_test(aggregation.test, scope)
+            test = self.check_test(aggregation.test, scope).node
         name = aggregation.alias
         if name is None:
             if call.name != "count":
                 raise ZQLCheckError(f"`{call.name}()` needs a name. Write `{call.name}(…) as <name>`.")
             name = call.name
-        return Column(
+        column = Column(
             name=name,
             role=Role.MEASURE,
             paths=self.check_column_paths(name, value),
@@ -840,6 +858,7 @@ class Checker:
             # the most recent values of a path with [] are several, and every other aggregate gives one value
             many=call.name == "latest" and value.many,
         )
+        return checked.Aggregation(column, call.name, value.node.args, test)
 
     def get_aggregate_row(self, columns, stage):
         names = set()
@@ -850,25 +869,22 @@ class Checker:
                     "Use `as` to give one of them another name."
                 )
             names.add(column.name)
-        return Row(RowKind.AGGREGATE, tuple(columns), stage=stage)
+        return Row(RowKind.AGGREGATE, columns, stage=stage)
 
     def check_stats(self, stage, scope):
-        measures = [self.check_aggregation(aggregation, scope) for aggregation in stage.aggregations]
-        keys = [self.check_group_key(key, scope) for key in stage.by]
-        return self.get_aggregate_row((*keys, *measures), "stats")
+        aggregations = tuple(self.check_aggregation(aggregation, scope) for aggregation in stage.aggregations)
+        return checked.Stats(aggregations, tuple(self.check_group_key(key, scope) for key in stage.by))
 
     def check_paths(self, stage, scope):
-        keys = [self.check_group_key(key, scope) for key in stage.by]
         path, kinds, events, coverage = PATHS_COLUMNS
-        return self.get_aggregate_row(
+        return checked.Paths(
+            tuple(self.check_group_key(key, scope) for key in stage.by),
             (
-                *keys,
                 Column(path, Role.GROUP_KEY, (), Type.STRING),
                 Column(kinds, Role.MEASURE, (), Type.STRING, many=True),
                 Column(events, Role.MEASURE, (), Type.NUMBER),
                 Column(coverage, Role.MEASURE, (), Type.NUMBER),
             ),
-            "paths",
         )
 
     def check(self, query):
@@ -888,22 +904,24 @@ class Checker:
         narrowing = True
         sorted_rows = False
         unsorted_limit = False
+        stages = []
         scope = self.get_scope(row)
         for stage in query.stages:
             match stage:
                 case ast.Where(test=test):
-                    self.check_test(test, scope)
+                    stages.append(checked.Where(self.check_test(test, scope).node))
                     if narrowing:
                         tests.append(test)
                 case ast.Sort(keys=keys):
-                    for key in keys:
-                        self.check_sort_key(key, scope)
+                    stages.append(checked.Sort(tuple(self.check_sort_key(key, scope) for key in keys)))
                     sorted_rows = True
-                case ast.Limit():
+                case ast.Limit(count=count):
+                    stages.append(checked.Limit(count))
                     unsorted_limit = unsorted_limit or not sorted_rows
                     narrowing = False
                 case ast.Keep(keys=keys):
                     row = self.check_keep(keys, row)
+                    stages.append(checked.Keep(tuple(column.name for column in row.columns)))
                     scope = self.get_scope(row)
                 case ast.Stats():
                     if unsorted_limit:
@@ -911,14 +929,16 @@ class Checker:
                         raise ZQLCheckError(
                             "A `limit` before a `stats` needs an order. Write a `sort` before the `limit`."
                         )
-                    row = self.check_stats(stage, scope)
+                    stages.append(self.check_stats(stage, scope))
+                    row = self.get_aggregate_row(stages[-1].columns, "stats")
                     scope = self.get_scope(row)
                     narrowing = False
                     sorted_rows = False
                 case ast.Paths():
                     if not only_where:
                         raise ZQLCheckError("Only `where` stages can come before `paths`.")
-                    row = self.check_paths(stage, scope)
+                    stages.append(self.check_paths(stage, scope))
+                    row = self.get_aggregate_row(stages[-1].columns, "paths")
                     scope = self.get_scope(row)
                     narrowing = False
                     sorted_rows = False
@@ -932,6 +952,7 @@ class Checker:
         return CheckedQuery(
             query=query,
             source=self.source,
+            stages=tuple(stages),
             output=Output(row.kind, row.complete, row.columns),
             has_relative_time=self.relative,
             field_values=MappingProxyType(field_values),
