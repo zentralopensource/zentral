@@ -50,7 +50,7 @@ events
 
 A value is a bool, a datetime, a number or a string. A key that the source declares has a type: `created_at` is a datetime, and `type` is a string. A path under a key that the source leaves open has none: each type of event fills the payload as it wants, so `payload.count` has no type.
 
-A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where no literal says it, `number()`, `string()`, `bool()` or `datetime()` says how to read the value: in a test of two paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and `max()`.
+A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where no literal says it, `number()`, `string()`, `bool()` or `datetime()` says how to read the value: in a test of two paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, in `min()` and `max()`, and beside a value with a type in `coalesce()`.
 
 A row after `stats` has columns, and a column has the type of what it was computed from. A group key without a type is a string, and strings do not have the order of numbers: `"99"` comes after `"1000"`. To order the groups, or to read the key as a number, as a bool or as a datetime, the `by` says how to read it, as in `by number(payload.count) as n`. After the `stats`, it is too late: `number(payload.count)` is an error, and so is `datetime(payload.count)`.
 
@@ -501,12 +501,21 @@ The first value that is not null.
 coalesce(<value>, <value> [, ...])
 ```
 
-The values have one type. Each argument selects one value for each row, so a path with `[]` is not an argument.
+The values have one type, or none of them has one. Beside a value with a type, for example a default, read a path that has none, as in `coalesce(number(payload.count), 1)`. The default is for each value that `number()`, `bool()` or `datetime()` reads as null: a missing one, and one that they cannot read. `payload.count is null` holds for a missing one only. Without a type, the first value that is not null is the one that the query reads: `coalesce(payload.a, payload.b) == 4` does not hold when `payload.a` is a string. Each argument selects one value for each row, so a path with `[]` is not an argument.
+
+A test always has a value: `payload.enabled == true` is false, and not null, when the value is missing. So a test is the last argument only. For a default, read the value: `coalesce(bool(payload.enabled), true)`.
 
 The name of a machine, from two inventory sources:
 
 ```text
 events | where coalesce(machine.osquery.name, machine.munki.name) == "build-07"
+```
+
+The number of events for each decision, with a name for the events without one:
+
+```text
+events | where type == "santa_event"
+       | stats count() by coalesce(string(payload.decision), "unknown") as decision
 ```
 
 ### `dateTrunc()`

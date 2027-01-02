@@ -40,8 +40,8 @@ fills the payload as it wants, so `payload.count` has no type.
 A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the \
 literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where \
 no literal says it, `number()`, `string()`, `bool()` or `datetime()` says how to read the value: in a test of two \
-paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and \
-`max()`.
+paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, in `min()` and \
+`max()`, and beside a value with a type in `coalesce()`.
 
 A row after `stats` has columns, and a column has the type of what it was computed from. A group key without \
 a type is a string, and strings do not have the order of numbers: `"99"` comes after `"1000"`. To order the groups, \

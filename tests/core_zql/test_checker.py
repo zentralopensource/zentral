@@ -382,6 +382,55 @@ REFUSED = (
     ('events | where coalesce(datetime(payload.t), "2026-01-01", type) > now()',
      'The values in `coalesce()` must have the same type. The query gives a datetime and a string.'),
     # a value without a type beside a value that has one: is another value than a number missing, or not?
+    ('events | where coalesce(payload.a, 1) == 1',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value '
+     'is a number. Write `number(payload.a)`.'),
+    ('events | where coalesce("x", type, payload.a) is null',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value '
+     'is a string. Write `string(payload.a)`.'),
+    ('events | where coalesce(payload.t, "2026-01-01", created_at) > now()',
+     'The values in `coalesce()` must have the same type. `payload.t` has no type, and another value '
+     'is a datetime. Write `datetime(payload.t)`.'),
+    ('events | where coalesce(payload.a, true)',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value is a bool. '
+     'Write `bool(payload.a)`.'),
+    ('events | where coalesce(payload.a, false)',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value is a bool. '
+     'Write `bool(payload.a)`.'),
+    ('events | where coalesce(payload.a, payload.b, true)',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value is a bool. '
+     'Write `bool(payload.a)`.'),
+    ('events | where coalesce(request.user.is_superuser, payload.a, true)',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value is a bool. '
+     'Write `bool(payload.a)`.'),
+    ('events | where coalesce(request.user.is_superuser, payload.a)',
+     'The values in `coalesce()` must have the same type. `payload.a` has no type, and another value is a bool. '
+     'Write `bool(payload.a)`.'),
+    # a test is false for a missing value, and not null: a default after it is never used
+    ('events | where coalesce(payload.a == true, true)',
+     'A test always has a value. `coalesce()` never reads the values after it. For a default, read the value '
+     'with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(payload.a == true, request.user.is_superuser)',
+     'A test always has a value. `coalesce()` never reads the values after it. For a default, read the value '
+     'with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(request.user.is_superuser, payload.a is null, true)',
+     'A test always has a value. `coalesce()` never reads the values after it. For a default, read the value '
+     'with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(linked(Santa::Configuration, 1), true)',
+     '`linked()` always has a value. `coalesce()` never reads the values after it. For a default, read the value'
+     ' with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(bool(payload.a == true), true)',
+     '`bool()` always has a value. `coalesce()` never reads the values after it. For a default, read the value '
+     'with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(probe(12), true)',
+     '`probe()` always has a value. `coalesce()` never reads the values after it. For a default, read the value '
+     'with `bool()`, for example `coalesce(bool(<path>), true)`.'),
+    ('events | where coalesce(coalesce(payload.a, payload.b), 1) == 1',
+     'The values in `coalesce()` must have the same type. `coalesce()` has no type, and another value '
+     'is a number. Write `number(coalesce(…))`.'),
+    ('events | stats latest(payload.a) as a by payload.b | where coalesce(a, payload.b) == "5"',
+     'The values in `coalesce()` must have the same type. `a` has no type, and another value '
+     'is a string. Write `string(a)`.'),
     ('events | where coalesce(datetime(payload.t), "tomorrow") > now()',
      '"tomorrow" is not a datetime. ' + DATETIME_FORM),
     # a datetime in a query
@@ -993,6 +1042,11 @@ class ZQLCheckerTestCase(SimpleTestCase):
             ('events | where type startswith {}', 'payload.a', 1),
             ('events | where {} == request.user.is_superuser', 'payload.a', 1),
             ('events | where {}', 'payload.a', 1),
+            ('events | where coalesce({}, 1) == 1', 'payload.a', 1),
+            ('events | where coalesce({}, "x") == "x"', 'payload.a', 1),
+            ('events | where coalesce({}, now()) > created_at', 'payload.a', 1),
+            ('events | where coalesce({}, true)', 'payload.a', 1),
+            ('events | where coalesce(request.user.is_superuser, {}, false)', 'payload.a', 1),
             ('events | where {} + 1d > now()', 'payload.a', 1),
             ('events | where dateTrunc({}, 1d) > now()', 'payload.a', 1),
             ('events | sort {}', 'payload.a', 3),

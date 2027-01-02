@@ -211,6 +211,15 @@ class ZQLDocsTestCase(SimpleTestCase):
             ("### `bool()`", 'events | stats count() by bool(payload.enabled) as on | where on == true', None),
             ("### `coalesce()`", 'events | where coalesce(type, index) == "a"',
              "The values in `coalesce()` must have the same type. The query gives a number and a string."),
+            ("### `coalesce()`", 'events | where coalesce(payload.count, 1) == 1',
+             "The values in `coalesce()` must have the same type. `payload.count` has no type, and another value is a "
+             "number. Write `number(payload.count)`."),
+            ("### `coalesce()`", 'events | where coalesce(number(payload.count), 1) == 1', None),
+            ("### `coalesce()`", 'events | where coalesce(payload.a, payload.b) == 4', None),
+            ("### `coalesce()`", 'events | where coalesce(bool(payload.enabled), true)', None),
+            ("### `coalesce()`", 'events | where coalesce(payload.enabled == true, true)',
+             "A test always has a value. `coalesce()` never reads the values after it. "
+             "For a default, read the value with `bool()`, for example `coalesce(bool(<path>), true)`."),
             ("### `coalesce()`", 'events | where coalesce(tags[], type) == "a"',
              "`coalesce()` needs one value for each argument. `tags[]` selects several values."),
             ("### `probe()`", 'events | where probe(-1)',

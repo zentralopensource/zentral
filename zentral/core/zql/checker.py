@@ -649,7 +649,12 @@ class Checker:
             if isinstance(node.args[0], ast.String):
                 self.check_datetime_literal(node.args[0])
         if function.name == "coalesce":
-            for arg, value in zip(node.args, values):
+            for index, (arg, value) in enumerate(zip(node.args, values)):
+                if value.test and index < len(values) - 1:
+                    raise ZQLCheckError(
+                        f"{start(describe(arg))} always has a value. {name} never reads the values after it. "
+                        "For a default, read the value with `bool()`, for example `coalesce(bool(<path>), true)`."
+                    )
                 if value.many:
                     raise ZQLCheckError(
                         f"{name} needs one value for each argument. {describe(arg)} selects several values."
@@ -671,11 +676,19 @@ class Checker:
                     f"The values in {name} must have the same type. The query gives {type_words(types, 'and')}."
                 )
             value_type = types.pop() if types else None
+        if function.name == "coalesce" and value_type is not None:
+            # nothing would say if a value of another type than the others is a value or is missing
+            for arg, value in zip(node.args, values):
+                if value.type is None:
+                    raise ZQLCheckError(
+                        f"The values in {name} must have the same type. {describe(arg)} has no type, and another "
+                        f"value is a {value_type}. {how_to_read(arg, (value_type,))}"
+                    )
         return Value(
             type=value_type,
             many=any(value.many for value in values),
             stringified=function.returns is None and value_type is not None and all(
-                value.type is None or value.stringified for value in values
+                value.stringified for value in values
             ),
             # bool() is null when it cannot read its value, and a test always has a value
             test=function.name == "probe" or (function.name == "bool" and values[0].test),

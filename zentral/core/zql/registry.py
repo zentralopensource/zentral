@@ -471,10 +471,22 @@ FUNCTIONS = by_name(
                 "The name of a machine, from two inventory sources",
                 'events | where coalesce(machine.osquery.name, machine.munki.name) == "build-07"',
             ),
+            Example(
+                "The number of events for each decision, with a name for the events without one",
+                'events | where type == "santa_event"\n'
+                '       | stats count() by coalesce(string(payload.decision), "unknown") as decision',
+            ),
         ),
         notes_md=(
-            "The values have one type. Each argument selects one value for each row, so a path with `[]` is "
-            "not an argument."
+            "The values have one type, or none of them has one. Beside a value with a type, for example a default, "
+            "read a path that has none, as in `coalesce(number(payload.count), 1)`. The default is for each value "
+            "that `number()`, `bool()` or `datetime()` reads as null: a missing one, and one that they cannot read. "
+            "`payload.count is null` holds for a missing one only. Without a type, the first value that is not null "
+            "is the one that the query reads: `coalesce(payload.a, payload.b) == 4` does not hold when `payload.a` "
+            "is a string. Each argument selects one value for each row, so a path with `[]` is not an argument.\n\n"
+            "A test always has a value: `payload.enabled == true` is false, and not null, when the value is missing. "
+            "So a test is the last argument only. For a default, read the value: "
+            "`coalesce(bool(payload.enabled), true)`."
         ),
         parameters=(Parameter("value"), Parameter("value")),
         variadic=True,
