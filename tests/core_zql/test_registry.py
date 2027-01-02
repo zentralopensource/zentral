@@ -286,7 +286,7 @@ class ZQLRegistryTestCase(SimpleTestCase):
         )
         self.assertEqual(
             [function.name for function in FUNCTIONS.values() if not function.aggregate],
-            ["number", "string", "datetime", "coalesce", "dateTrunc", "now", "probe"]
+            ["number", "string", "bool", "datetime", "coalesce", "dateTrunc", "now", "probe"]
         )
         for name, function in FUNCTIONS.items():
             with self.subTest(function=name):

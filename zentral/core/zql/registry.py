@@ -52,7 +52,7 @@ class Parameter:
     name: str
     types: frozenset[Type] = VALUE_TYPES
     # A value without a type, a path that the source does not declare, is read as the parameter needs it.
-    # Without this, the query has to say how to read it, with number(), string() or datetime().
+    # Without this, the query has to say how to read it, with number(), string(), bool() or datetime().
     untyped: bool = True
 
 
@@ -414,6 +414,26 @@ FUNCTIONS = by_name(
         ),
         parameters=(Parameter("value"),),
         returns=Type.STRING,
+    ),
+    Function(
+        name="bool",
+        summary="Reads a value as a bool.",
+        syntax="bool(<value>)",
+        examples=(
+            Example(
+                "The number of Santa preflights for each sync result",
+                'events | where type == "santa_preflight"\n'
+                '       | stats count() by bool(payload.sync_session.sync_ok) as sync_ok',
+            ),
+        ),
+        notes_md=(
+            "It is null when the value is not a bool: a missing one, and also the string `\"true\"` and the number "
+            "`1`. So a default is for them too: `coalesce(bool(payload.enabled), true)` is true when "
+            "`payload.enabled` is the string `\"false\"`. A group key without a type is a string after the `stats`: "
+            "use `bool()` in the `by`, as in `by bool(payload.enabled) as enabled`."
+        ),
+        parameters=(Parameter("value", frozenset((Type.BOOL,))),),
+        returns=Type.BOOL,
     ),
     Function(
         name="datetime",

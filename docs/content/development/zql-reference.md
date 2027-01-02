@@ -50,9 +50,9 @@ events
 
 A value is a bool, a datetime, a number or a string. A key that the source declares has a type: `created_at` is a datetime, and `type` is a string. A path under a key that the source leaves open has none: each type of event fills the payload as it wants, so `payload.count` has no type.
 
-A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where no literal says it, `number()`, `string()` or `datetime()` says how to read the value: in a test of two paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and `max()`.
+A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where no literal says it, `number()`, `string()`, `bool()` or `datetime()` says how to read the value: in a test of two paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and `max()`.
 
-A row after `stats` has columns, and a column has the type of what it was computed from. A group key without a type is a string, and strings do not have the order of numbers: `"99"` comes after `"1000"`. To order the groups, or to read the key as a number or as a datetime, the `by` says how to read it, as in `by number(payload.count) as n`. After the `stats`, it is too late: `number(payload.count)` is an error, and so is `datetime(payload.count)`.
+A row after `stats` has columns, and a column has the type of what it was computed from. A group key without a type is a string, and strings do not have the order of numbers: `"99"` comes after `"1000"`. To order the groups, or to read the key as a number, as a bool or as a datetime, the `by` says how to read it, as in `by number(payload.count) as n`. After the `stats`, it is too late: `number(payload.count)` is an error, and so is `datetime(payload.count)`.
 
 ## Stages
 
@@ -414,6 +414,7 @@ A function gives a value for each row, and it can be where a value can be.
 | --- | --- |
 | `number()` | Reads a value as a number. |
 | `string()` | Reads a value as a string. |
+| `bool()` | Reads a value as a bool. |
 | `datetime()` | Reads a value as a datetime. |
 | `coalesce()` | The first value that is not null. |
 | `dateTrunc()` | The start of the minute, the hour, the day or the week of a datetime. |
@@ -449,6 +450,23 @@ The logins, in the order of the usernames:
 
 ```text
 events | where type == "zentral_login" | sort string(payload.user.username)
+```
+
+### `bool()`
+
+Reads a value as a bool.
+
+```text
+bool(<value>)
+```
+
+It is null when the value is not a bool: a missing one, and also the string `"true"` and the number `1`. So a default is for them too: `coalesce(bool(payload.enabled), true)` is true when `payload.enabled` is the string `"false"`. A group key without a type is a string after the `stats`: use `bool()` in the `by`, as in `by bool(payload.enabled) as enabled`.
+
+The number of Santa preflights for each sync result:
+
+```text
+events | where type == "santa_preflight"
+       | stats count() by bool(payload.sync_session.sync_ok) as sync_ok
 ```
 
 ### `datetime()`

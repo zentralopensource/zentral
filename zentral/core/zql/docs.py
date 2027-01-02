@@ -39,12 +39,13 @@ fills the payload as it wants, so `payload.count` has no type.
 
 A test compares two values of one type: `type == 5` is an error. It reads a value without a type as the \
 literal beside it: `payload.count > 5` reads a number, and `payload.decision == "ALLOW"` reads a string. Where \
-no literal says it, `number()`, `string()` or `datetime()` says how to read the value: in a test of two paths, \
-as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and `max()`.
+no literal says it, `number()`, `string()`, `bool()` or `datetime()` says how to read the value: in a test of two \
+paths, as in `number(payload.received) > number(payload.processed)`, in a `sort` key, and in `min()` and \
+`max()`.
 
 A row after `stats` has columns, and a column has the type of what it was computed from. A group key without \
 a type is a string, and strings do not have the order of numbers: `"99"` comes after `"1000"`. To order the groups, \
-or to read the key as a number or as a datetime, the `by` says how to read it, as in \
+or to read the key as a number, as a bool or as a datetime, the `by` says how to read it, as in \
 `by number(payload.count) as n`. After the `stats`, it is too late: `number(payload.count)` is an error, and so is \
 `datetime(payload.count)`."""
 

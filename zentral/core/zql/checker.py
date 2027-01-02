@@ -109,7 +109,9 @@ class AggregateScope:
     capabilities: frozenset[Capability] = frozenset()
 
 
-READERS = MappingProxyType({Type.DATETIME: "datetime()", Type.NUMBER: "number()", Type.STRING: "string()"})
+READERS = MappingProxyType({
+    Type.BOOL: "bool()", Type.DATETIME: "datetime()", Type.NUMBER: "number()", Type.STRING: "string()"
+})
 DURATION_ONLY = frozenset((Type.DURATION,))
 PATHS_COLUMNS = ("path", "kinds", "events", "coverage")
 STRING_TESTS = MappingProxyType({
@@ -494,14 +496,18 @@ class Checker:
             test=True,
             paths=merge_paths(left.paths, right.paths),
         )
+        if ordered and not exact and Type.BOOL in (left.type, right.type):
+            # no order, whatever the other side is: the operator refuses the type
+            return Type.BOOL, value
+        types = READERS if exact else ORDERED_TYPES
         for node, operand, other in ((left_node, left, right), (right_node, right, left)):
             if operand.type is None:
                 # a value without a type is read as the literal that it is compared to
                 if not other.literal:
-                    raise ZQLCheckError(describe_unread(node, operand))
+                    raise ZQLCheckError(describe_unread(node, operand, types))
                 return other.type, value
             if operand.stringified and ordered and not exact and not other.literal:
-                raise ZQLCheckError(describe_unread(node, operand))
+                raise ZQLCheckError(describe_unread(node, operand, types))
         if left.type is right.type:
             return left.type, value
         for operand, other, other_node in ((left, right, right_node), (right, left, left_node)):
@@ -629,7 +635,8 @@ class Checker:
             stringified=function.returns is None and value_type is not None and all(
                 value.type is None or value.stringified for value in values
             ),
-            test=function.returns is Type.BOOL,
+            # bool() is null when it cannot read its value, and a test always has a value
+            test=function.name == "probe" or (function.name == "bool" and values[0].test),
             paths=merge_paths(*(value.paths for value in values)),
         )
 
