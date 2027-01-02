@@ -72,10 +72,10 @@ class ZQLErrorsTestCase(SimpleTestCase):
         self.assertEqual(error.args, ("a message",))
 
     def test_check_error(self):
-        error = ZQLCheckError('unknown source "event"')
+        error = ZQLCheckError('Unknown source "event".')
         self.assertIsInstance(error, ZQLError)
         self.assertNotIsInstance(error, ZQLSyntaxError)
-        self.assertEqual(str(error), 'unknown source "event"')
+        self.assertEqual(str(error), 'Unknown source "event".')
 
     def test_check_error_of_the_checker(self):
         for query in (

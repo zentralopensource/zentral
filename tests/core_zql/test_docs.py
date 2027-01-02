@@ -155,83 +155,87 @@ class ZQLDocsTestCase(SimpleTestCase):
                     get_section(self.reference, f"### {heading}")
                 )
                 for query, rows in (
-                    (f"machines | {stage}", "the rows of `machines`"),
-                    (f"events | stats count() by serial_number | {stage}", "the rows after `stats`"),
-                    (f"events | paths | {stage}", "the rows after `paths`"),
+                    (f"machines | {stage}", "The rows of `machines`"),
+                    (f"events | stats count() by serial_number | {stage}", "The rows after `stats`"),
+                    (f"events | paths | {stage}", "The rows after `paths`"),
                 ):
                     with self.assertRaises(ZQLCheckError) as cm:
                         check_text(query)
-                    self.assertEqual(str(cm.exception), f"{heading} needs {needs}, and {rows} have none")
+                    self.assertEqual(str(cm.exception), f"{heading} needs {needs}. {rows} have none.")
         self.assertEqual(self.reference.count("It needs a row that has"), 3)
 
     # the rules that the reference gives
 
     def test_the_checker_follows_the_rules_of_the_reference(self):
         for section, query, error in (
-            ("## Types", 'events | where type == 5', "`type` is a string and 5 is a number"),
+            ("## Types", 'events | where type == 5',
+             "`type` is a string, and 5 is a number. They must have the same type."),
             ("## Types", 'events | where payload.count > 5', None),
             ("## Types", 'events | where payload.decision == "ALLOW"', None),
             ("## Types", 'events | where payload.received > payload.processed',
-             "`payload.received` has no type: datetime(), number() or string() say how to read it"),
+             "`payload.received` has no type. Write `datetime(payload.received)`, `number(payload.received)` or "
+             "`string(payload.received)`."),
             ("## Types", 'events | where number(payload.received) > number(payload.processed)', None),
             ("## Types", 'events | sort payload.count',
-             "`sort` orders datetimes, numbers and strings, and `payload.count` has no type: "
-             "datetime(), number() or string() say how to read it"),
+             "`sort` orders datetimes, numbers and strings. `payload.count` has no type. "
+             "Write `datetime(payload.count)`, `number(payload.count)` or `string(payload.count)`."),
             ("## Types", 'events | stats min(payload.count) as n',
-             "`min()` takes a datetime, a number or a string, and `payload.count` has no type: "
-             "datetime(), number() or string() say how to read it"),
+             "`min()` needs a datetime, a number or a string. `payload.count` has no type. "
+             "Write `datetime(payload.count)`, `number(payload.count)` or `string(payload.count)`."),
             ("## Types", 'events | stats count() by payload.decision | where payload.decision startswith "A"', None),
             ("## Types", 'events | stats count() by payload.count | sort payload.count',
-             "`sort` orders datetimes, numbers and strings, and `payload.count` comes from a group key without "
-             "a type: datetime(), number() or string() in the `by` say how to read it"),
+             "`sort` orders datetimes, numbers and strings. The order of `payload.count` is not known, because its "
+             "group key has no type. Write `by datetime(payload.count) as <name>`, "
+             "`by number(payload.count) as <name>` or `by string(payload.count) as <name>`."),
             ("## Types", 'events | stats count() by number(payload.count) as n | sort n', None),
             ("## Types", 'events | stats count() by number(payload.count) as n | where n > 5', None),
             ("## Types", 'events | stats count() by payload.count | where number(payload.count) > 5',
-             "`number()` takes a number, and `payload.count` comes from a group key without a type: "
-             "number() in the `by` says how to read it"),
+             "`number()` needs a number. `payload.count` is a string here, because its group key has no type. "
+             "Write `by number(payload.count) as <name>`."),
             ("## Types", 'events | stats count() by payload.count | where datetime(payload.count) > now()',
-             "`datetime()` reads a number as an epoch, and `payload.count` comes from a group key without a type: "
-             "datetime() in the `by` says how to read it"),
+             "`datetime()` cannot read this group key. `payload.count` is a string here, because its group key has no "
+             "type. Write `by datetime(payload.count) as <name>`."),
             ("### `sort`", 'events | sort tags[]',
-             "a `sort` key has one value for each row, and `tags[]` selects several"),
+             "A `sort` key must have one value for each row. `tags[]` selects several values."),
             ("### `limit`", 'events | limit 10 | stats count()',
-             "a `limit` ahead of a `stats` takes the first rows of an order: a `sort` comes before it"),
+             "A `limit` before a `stats` needs an order. Write a `sort` before the `limit`."),
             ("### `limit`", 'events | sort created_at desc | limit 10 | stats count()', None),
             ("### `keep`", 'events | stats count() | keep count',
-             "`keep` prunes a record, and the rows after `stats` are columns: "
-             "`stats` gives the columns that it names"),
-            ("### `paths`", 'events | limit 10 | paths', "only `where` stages come before `paths`"),
+             "`keep` selects the keys of a record. The rows after `stats` are not records. They have only the "
+             "columns that `stats` gives."),
+            ("### `paths`", 'events | limit 10 | paths', "Only `where` stages can come before `paths`."),
             ("### `paths`", 'events | paths | where coverage < 1 and events > 10 | sort path', None),
             ("### `bool()`", 'events | stats count() by payload.enabled | where payload.enabled == true',
-             '`payload.enabled` comes from a group key without a type: bool() in the `by` says how to read it'),
+             "`payload.enabled` is a string here, because its group key has no type. "
+             "Write `by bool(payload.enabled) as <name>`."),
             ("### `bool()`", 'events | stats count() by bool(payload.enabled) as on | where on == true', None),
             ("### `coalesce()`", 'events | where coalesce(type, index) == "a"',
-             "the arguments of `coalesce()` have one type, and not a number and a string"),
+             "The values in `coalesce()` must have the same type. The query gives a number and a string."),
             ("### `coalesce()`", 'events | where coalesce(tags[], type) == "a"',
-             "`coalesce()` takes one value for each argument, and `tags[]` selects several"),
+             "`coalesce()` needs one value for each argument. `tags[]` selects several values."),
             ("### `probe()`", 'events | where probe(-1)',
-             "`probe()` takes the id of a probe, an integer without a sign"),
+             "`probe()` needs the ID of a probe. Write an integer without a sign, for example `probe(12)`."),
             ("### `linked()`", 'events | where linked(Santa::Rule, 1)',
-             'unknown entity type "Santa::Rule"'),
+             'Unknown entity type "Santa::Rule".'),
             ("### `linked()`", 'events | where linked("no_such_key", 1)', None),
             ("### `<`", 'events | where request.user.is_superuser < true',
-             "`<` orders datetimes, numbers and strings, and not bools"),
+             "`<` orders datetimes, numbers and strings. It does not order bools."),
             ("### `in`", 'events | where payload.x in (1, "a")',
-             "the values of a list have one type, and not a number and a string"),
+             "The values of a list must have the same type. This list has a number and a string."),
             ("### Keys", 'events | where request.user_agnt == "a"',
-             'unknown field "request.user_agnt", did you mean "request.user_agent"?'),
+             'Unknown field "request.user_agnt". Did you mean "request.user_agent"?'),
             ("### Keys", 'events | where payload.no_such_key == "a"', None),
             ("### Datetimes", 'events | where created_at > "12/01/2026"',
-             '"12/01/2026" is not a datetime: a datetime is written "2026-12-01", "2026-12-01 10:30" or '
-             '"2026-12-01T10:30:00Z", from 1900 to 2262'),
+             '"12/01/2026" is not a datetime. Write a datetime as "2026-12-01", "2026-12-01 10:30" or '
+             '"2026-12-01T10:30:00Z". Use a year from 1900 to 2262.'),
             ("### Datetimes", 'events | where created_at > "2026-02-30"',
-             '"2026-02-30" is not a datetime: a datetime is written "2026-12-01", "2026-12-01 10:30" or '
-             '"2026-12-01T10:30:00Z", from 1900 to 2262'),
+             '"2026-02-30" is not a datetime. Write a datetime as "2026-12-01", "2026-12-01 10:30" or '
+             '"2026-12-01T10:30:00Z". Use a year from 1900 to 2262.'),
             ("### Datetimes", 'events | where coalesce(created_at, "2026-12-01") > now() - 1d', None),
             ("### Datetimes", 'events | where created_at > datetime("2026-12-01")', None),
             ("### Datetimes", 'events | where created_at > datetime("12/01/2026")',
-             '"12/01/2026" is not a datetime: a datetime is written "2026-12-01", "2026-12-01 10:30" or '
-             '"2026-12-01T10:30:00Z", from 1900 to 2262'),
+             '"12/01/2026" is not a datetime. Write a datetime as "2026-12-01", "2026-12-01 10:30" or '
+             '"2026-12-01T10:30:00Z". Use a year from 1900 to 2262.'),
         ):
             with self.subTest(query=query):
                 self.assertIn(f"\n{section}\n", self.reference)
